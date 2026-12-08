@@ -85,8 +85,8 @@ export async function pickModel() {
 // ================= Matn → tuzilma =================
 const WEEKDAYS = ['yakshanba', 'dushanba', 'seshanba', 'chorshanba', 'payshanba', 'juma', 'shanba'];
 
-function systemPrompt() {
-  const cats = listCategories();
+async function systemPrompt() {
+  const cats = await listCategories();
   const names = (k) => cats.filter((c) => c.kind === k).map((c) => c.name).join(', ');
   const now = new Date();
   return `Sen shaxsiy moliya botining tahlilchisisan. Foydalanuvchi o'zbekcha, ruscha yoki aralash gap yozadi/aytadi. Faqat bitta JSON obyekt qaytar, boshqa hech narsa yozma.
@@ -115,7 +115,7 @@ const KINDS = ['tx', 'debt', 'xazna', 'unknown'];
 const ACTIONS = ['take', 'give', 'repay', 'return'];
 const normName = (s) => String(s || '').toLowerCase().replace(/[ʻ’'`‘]/g, '').trim();
 
-export function normalize(raw) {
+export async function normalize(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   let kind = KINDS.includes(r.kind) ? r.kind : 'unknown';
   let amount = Number(String(r.amount ?? '').replace(/[\s,]/g, ''));
@@ -129,7 +129,7 @@ export function normalize(raw) {
   };
   if (kind === 'tx') {
     out.type = r.type === 'income' ? 'income' : r.type === 'expense' ? 'expense' : null;
-    const cats = listCategories();
+    const cats = await listCategories();
     const c = r.category ? cats.find((x) => normName(x.name) === normName(r.category)) : null;
     if (c) { out.category = c.name; out.category_id = c.id; if (!out.type) out.type = c.kind; }
     if (!out.type) out.type = 'expense';
@@ -159,7 +159,7 @@ export async function understand(text) {
       // gpt-oss — "fikrlovchi" model: fikrlashni qisqa qilamiz, javobga joy qoldiramiz
       ...(/gpt-oss/i.test(model) ? { reasoning_effort: 'low', max_completion_tokens: 1500 } : { max_tokens: 400 }),
       response_format: { type: 'json_object' },
-      messages: [{ role: 'system', content: systemPrompt() }, { role: 'user', content: t.slice(0, 1000) }],
+      messages: [{ role: 'system', content: await systemPrompt() }, { role: 'user', content: t.slice(0, 1000) }],
     }),
   });
   let raw = null;

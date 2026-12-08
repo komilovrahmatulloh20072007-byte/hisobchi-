@@ -6,6 +6,7 @@ import { db, getSetting } from './db.js';
 import { refreshRate, usdRate } from './rate.js';
 import { exportXlsx } from './export.js';
 import { aiEnabled, transcribe, understand, toParsed } from './ai.js';
+import { COMMANDS } from './commands.js';
 import {
   resolveTx, addTx, deleteTx, lastTx, getTx, setTxCategory, listCategories, getCategory, budgetAlert,
   monthPlan, xaznaInfo, xaznaMove, listDebts, createDebt, payDebt, findOpenDebt,
@@ -54,15 +55,15 @@ export async function sendExport() {
 
 const appKb = () => (config.webappUrl?.startsWith('https://') ? new InlineKeyboard().webApp('📱 Ilovani ochish', config.webappUrl) : undefined);
 
-function catKeyboard(tx) {
+async function catKeyboard(tx) {
   const kb = new InlineKeyboard();
-  listCategories().filter((c) => c.kind === tx.type && c.id !== tx.category_id).slice(0, 6)
+  (await listCategories()).filter((c) => c.kind === tx.type && c.id !== tx.category_id).slice(0, 6)
     .forEach((c, i) => { kb.text(`${c.icon} ${c.name}`, `cat:${tx.id}:${c.id}`); if (i % 3 === 2) kb.row(); });
   return kb.row().text('↩️ Bekor qilish', `undo:${tx.id}`);
 }
 
-function txText(tx) {
-  const p = monthPlan();
+async function txText(tx) {
+  const p = await monthPlan();
   const sign = tx.type === 'income' ? '+' : '−';
   let s = `✅ <b>${sign}${money(tx.amount, tx.currency)}</b> · ${tx.cat_icon} ${esc(tx.cat_name)}\n${tx.wallet_icon} ${esc(tx.wallet_name)}${tx.note ? ' · ' + esc(tx.note) : ''}`;
   if (tx.type === 'expense' && !tx.recurring_id) {
@@ -73,8 +74,8 @@ function txText(tx) {
   return s;
 }
 
-function todayText() {
-  const p = monthPlan();
+async function todayText() {
+  const p = await monthPlan();
   const lines = [
     `📅 <b>Bugun</b>`,
     `Sarflandi: <b>${fmt(p.spentToday)}</b> so'm`,
@@ -87,8 +88,8 @@ function todayText() {
   return lines.join('\n');
 }
 
-function limitText() {
-  const p = monthPlan();
+async function limitText() {
+  const p = await monthPlan();
   return [
     `🧮 <b>Qancha ishlatsam bo'ladi?</b>`,
     ``,
@@ -103,15 +104,15 @@ function limitText() {
   ].join('\n');
 }
 
-function xaznaText() {
-  const x = xaznaInfo(), p = monthPlan();
+async function xaznaText() {
+  const [x, p] = await Promise.all([xaznaInfo(), monthPlan()]);
   let s = `🏦 <b>Xazna: ${fmt(x.balance)} so'm</b>\nBu oy: ${x.monthIn >= 0 ? '+' : ''}${fmt(x.monthIn)} / reja ${fmt(p.xaznaPlan)} (${x.percent}%)`;
   if (x.goal_amount) s += `\n🎯 ${esc(x.goal_name || 'Maqsad')}: ${x.goal_pct}% · ${fmt(x.balance)} / ${fmt(x.goal_amount)}`;
   return s;
 }
 
-function debtsText() {
-  const open = listDebts().filter((d) => !d.closed);
+async function debtsText() {
+  const open = (await listDebts()).filter((d) => !d.closed);
   if (!open.length) return '🤝 Ochiq qarzlar yo\'q 🎉';
   const took = open.filter((d) => d.direction === 'took'), gave = open.filter((d) => d.direction === 'gave');
   const line = (d) => {
@@ -125,25 +126,25 @@ function debtsText() {
   return s.trim();
 }
 
-function monthText() {
-  const r = report('month');
+async function monthText() {
+  const r = await report('month');
   const top = r.byCat.slice(0, 6).map((c) => `${c.icon || '🏷'} ${esc(c.name || 'Boshqa')}: ${fmt(c.total)} (${c.pct}%)`).join('\n');
   const ch = r.expenseChange == null ? '' : r.expenseChange <= 0 ? ` · ▼ ${-r.expenseChange}%` : ` · ▲ ${r.expenseChange}%`;
   return `📊 <b>Bu oy</b>\nKirim: <b>${fmt(r.income)}</b>\nChiqim: <b>${fmt(r.expense)}</b>${ch}\nFarq: ${r.net >= 0 ? '+' : ''}${fmt(r.net)}\n\n${top || 'Hali chiqim yo\'q'}`;
 }
 
-export function eveningText() {
-  const t = tips();
-  return `🌙 <b>Kun yakuni</b>\n\n${todayText().split('\n').slice(1).join('\n')}${t.length ? '\n\n✨ ' + t[0] : ''}`;
+export async function eveningText() {
+  const t = await tips();
+  return `🌙 <b>Kun yakuni</b>\n\n${(await todayText()).split('\n').slice(1).join('\n')}${t.length ? '\n\n✨ ' + t[0] : ''}`;
 }
 
 // Tushunilgan yozuvni saqlash (matnli xabar va AI tasdiqlash uchun umumiy)
-function commitParsed(p, { category_id = null } = {}) {
+async function commitParsed(p, { category_id = null } = {}) {
   const undoKb = (tx) => new InlineKeyboard().text('↩️ Bekor qilish', `undo:${tx.id}`);
   if (p.kind === 'xazna') {
-    const tx = xaznaMove({ dir: p.dir, amount: p.amount, currency: p.currency, note: p.note });
+    const tx = await xaznaMove({ dir: p.dir, amount: p.amount, currency: p.currency, note: p.note });
     return {
-      text: `🏦 ${p.dir === 'in' ? 'Xaznaga qo\'shildi' : 'Xaznadan olindi'}: <b>${money(tx.amount, tx.currency)}</b>\n\n${xaznaText()}`,
+      text: `🏦 ${p.dir === 'in' ? 'Xaznaga qo\'shildi' : 'Xaznadan olindi'}: <b>${money(tx.amount, tx.currency)}</b>\n\n${await xaznaText()}`,
       extra: { parse_mode: 'HTML', reply_markup: undoKb(tx) },
     };
   }
@@ -152,7 +153,7 @@ function commitParsed(p, { category_id = null } = {}) {
     if (!p.amount) return { text: 'Summani yozing. Masalan: <code>qarz oldim Aziz 500000</code>', extra: { parse_mode: 'HTML' } };
     if (!p.person) return { text: 'Kimligini yozing. Masalan: <code>qarz oldim Aziz 500000</code>', extra: { parse_mode: 'HTML' } };
     if (p.action === 'take' || p.action === 'give') {
-      const { debt, tx } = createDebt({ person: p.person, direction: p.action === 'take' ? 'took' : 'gave', amount: p.amount, currency: p.currency, due_date: p.due });
+      const { debt, tx } = await createDebt({ person: p.person, direction: p.action === 'take' ? 'took' : 'gave', amount: p.amount, currency: p.currency, due_date: p.due });
       const verb = debt.direction === 'took' ? `${esc(debt.person)}dan qarz oldingiz` : `${esc(debt.person)}ga qarz berdingiz`;
       return {
         text: `🤝 ${verb}: <b>${fmt(debt.amount)}</b> so'm${debt.due_date ? `\n⏰ Muddat: ${humanDate(debt.due_date)}` : ''}`,
@@ -160,10 +161,10 @@ function commitParsed(p, { category_id = null } = {}) {
       };
     }
     const dir = p.action === 'repay' ? 'took' : 'gave';
-    const d = findOpenDebt(p.person, dir);
+    const d = await findOpenDebt(p.person, dir);
     if (!d) return { text: `"${esc(p.person)}" bo'yicha ochiq qarz topilmadi. /qarzlar`, extra: { parse_mode: 'HTML' } };
-    const amt = p.currency === 'USD' ? Math.round(p.amount * usdRate()) : p.amount;
-    const { debt, tx } = payDebt({ id: d.id, amount: amt });
+    const amt = p.currency === 'USD' ? Math.round(p.amount * await usdRate()) : p.amount;
+    const { debt, tx } = await payDebt({ id: d.id, amount: amt });
     const done = debt.closed ? '\n🎉 Qarz to\'liq yopildi!' : `\nQoldi: <b>${fmt(debt.remaining)}</b> so'm`;
     return {
       text: `🤝 ${esc(debt.person)}: ${fmt(tx.amount)} so'm ${dir === 'took' ? 'qaytardingiz' : 'qaytdi'}${done}`,
@@ -171,43 +172,43 @@ function commitParsed(p, { category_id = null } = {}) {
     };
   }
 
-  const tx = addTx(resolveTx(p, { category_id }));
-  let msg = txText(tx);
-  const kb = catKeyboard(tx);
-  if (tx.type === 'expense') { const a = budgetAlert(tx.category_id); if (a) msg += `\n\n${a}`; }
+  const tx = await addTx(await resolveTx(p, { category_id }));
+  let msg = await txText(tx);
+  const kb = await catKeyboard(tx);
+  if (tx.type === 'expense') { const a = await budgetAlert(tx.category_id); if (a) msg += `\n\n${a}`; }
   if (tx.type === 'income') {
-    const pct = Number(getSetting('xazna_percent')) || 0;
+    const pct = Number(await getSetting('xazna_percent')) || 0;
     const part = Math.round((tx.amount_uzs * pct) / 100);
     if (part > 0) { kb.row().text(`🏦 Xaznaga ${pct}% (${fmt(part)})`, `xz:${part}`); }
   }
   return { text: msg, extra: { parse_mode: 'HTML', reply_markup: kb } };
 }
 
-// ---------- AI: kutilayotgan natijalar (xotirada, 10 daqiqa) ----------
+// ---------- AI: kutilayotgan natijalar (DB'dagi pending jadvali, 10 daqiqa) ----------
 const PENDING_TTL = 10 * 60 * 1000;
-const pending = new Map();
-function getPending(id) {
-  const x = pending.get(id);
-  if (!x) return null;
-  if (Date.now() - x.created > PENDING_TTL) { pending.delete(id); return null; }
-  return x;
+async function getPending(id) {
+  const r = await db.get('SELECT data FROM pending WHERE id=? AND expires_at>?', id, Date.now());
+  return r ? JSON.parse(r.data) : null;
 }
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of pending) if (now - v.created > PENDING_TTL) pending.delete(k);
-}, 60 * 1000).unref();
+async function savePending(id, pend) {
+  await db.run('INSERT INTO pending(id, data, expires_at) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
+    id, JSON.stringify(pend), pend.created + PENDING_TTL);
+}
+// Atomar "egallash": faqat bitta so'rov o'chira oladi (ikki marta bosilsa ikki marta saqlanmaydi)
+const takePending = async (id) => (await db.run('DELETE FROM pending WHERE id=? AND expires_at>?', id, Date.now())).changes > 0;
+const cleanPending = () => db.run('DELETE FROM pending WHERE expires_at<=?', Date.now()).catch(() => {});
 
-const previewWallet = (currency) =>
-  (currency === 'USD' && db.prepare("SELECT * FROM wallets WHERE currency='USD' AND archived=0 ORDER BY id LIMIT 1").get()) || defaultWallet();
+const previewWallet = async (currency) =>
+  (currency === 'USD' && await db.get("SELECT * FROM wallets WHERE currency='USD' AND archived=0 ORDER BY id LIMIT 1")) || defaultWallet();
 
 // [matn, extra] — tasdiqlash xabari
-function previewMsg(id, pend) {
+async function previewMsg(id, pend) {
   const { p } = pend;
   let line, canSave = true, canCat = false;
   if (p.kind === 'tx') {
-    const r = resolveTx(p, { category_id: pend.category_id });
+    const r = await resolveTx(p, { category_id: pend.category_id });
     pend.category_id = r.category_id;
-    const c = getCategory(r.category_id), w = previewWallet(p.currency);
+    const [c, w] = await Promise.all([getCategory(r.category_id), previewWallet(p.currency)]);
     line = `→ <b>${r.type === 'income' ? '+' : '−'}${money(p.amount, p.currency)}</b> · ${c.icon} ${esc(c.name)} · ${w ? `${w.icon} ${esc(w.name)}` : ''}`;
     if (p.note) line += `\n📝 ${esc(p.note)}`;
     canCat = true;
@@ -219,7 +220,7 @@ function previewMsg(id, pend) {
     line = `→ 🤝 ${label}: <b>${money(p.amount, p.currency)}</b>${p.due ? ` · ⏰ ${humanDate(p.due)}` : ''}`;
     if (!p.person) canSave = false;
     if (p.person && (p.action === 'repay' || p.action === 'return')) {
-      const d = findOpenDebt(p.person, p.action === 'repay' ? 'took' : 'gave');
+      const d = await findOpenDebt(p.person, p.action === 'repay' ? 'took' : 'gave');
       if (d) line += `\nOchiq qarz: ${esc(d.person)} · qoldiq ${fmt(d.remaining)} so'm`;
       else { line += `\n⚠️ "${esc(p.person)}" bo'yicha ochiq qarz topilmadi`; canSave = false; }
     }
@@ -231,9 +232,9 @@ function previewMsg(id, pend) {
   return [`${pend.icon} «${esc(pend.heard)}»\n${line}\n\n${canSave ? "To'g'rimi?" : "Saqlab bo'lmaydi — aniqroq qilib qayta yuboring."}`, { parse_mode: 'HTML', reply_markup: kb }];
 }
 
-function aiCatKeyboard(id, pend) {
+async function aiCatKeyboard(id, pend) {
   const kb = new InlineKeyboard();
-  listCategories().filter((c) => c.kind === pend.p.type)
+  (await listCategories()).filter((c) => c.kind === pend.p.type)
     .forEach((c, i) => { kb.text(`${c.id === pend.category_id ? '• ' : ''}${c.icon} ${c.name}`, `ai:sc:${id}:${c.id}`); if (i % 3 === 2) kb.row(); });
   return kb.row().text(pend.p.type === 'income' ? '↔️ Chiqim qilish' : '↔️ Kirim qilish', `ai:tt:${id}`).text('⬅️ Orqaga', `ai:bk:${id}`);
 }
@@ -253,8 +254,10 @@ async function aiConfirm(ctx, heard, icon, statusId) {
     if (!p) return send(`${icon} «${esc(heard)}»\n\nTushunmadim 🤔 Summa va nimaga ekanini ayting. Masalan: <i>yigirma besh ming taksiga</i>`, { parse_mode: 'HTML' });
     const id = crypto.randomBytes(5).toString('hex');
     const pend = { p, heard, icon, category_id: u.category_id, created: Date.now() };
-    pending.set(id, pend);
-    return send(...previewMsg(id, pend));
+    const msg = await previewMsg(id, pend);
+    await cleanPending();
+    await savePending(id, pend);
+    return send(...msg);
   } catch (e) {
     return send('⚠️ ' + e.message);
   }
@@ -272,20 +275,21 @@ if (bot) {
 
   bot.command('start', (ctx) => ctx.reply(HELP, { parse_mode: 'HTML', reply_markup: appKb() }));
   bot.command(['yordam', 'help'], (ctx) => ctx.reply(HELP, { parse_mode: 'HTML' }));
-  bot.command('bugun', (ctx) => ctx.reply(todayText(), { parse_mode: 'HTML' }));
-  bot.command('limit', (ctx) => ctx.reply(limitText(), { parse_mode: 'HTML' }));
-  bot.command('oy', (ctx) => ctx.reply(monthText(), { parse_mode: 'HTML', reply_markup: appKb() }));
-  bot.command('xazna', (ctx) => ctx.reply(xaznaText(), { parse_mode: 'HTML' }));
-  bot.command('qarzlar', (ctx) => ctx.reply(debtsText(), { parse_mode: 'HTML' }));
+  bot.command('bugun', async (ctx) => ctx.reply(await todayText(), { parse_mode: 'HTML' }));
+  bot.command('limit', async (ctx) => ctx.reply(await limitText(), { parse_mode: 'HTML' }));
+  bot.command('oy', async (ctx) => ctx.reply(await monthText(), { parse_mode: 'HTML', reply_markup: appKb() }));
+  bot.command('xazna', async (ctx) => ctx.reply(await xaznaText(), { parse_mode: 'HTML' }));
+  bot.command('qarzlar', async (ctx) => ctx.reply(await debtsText(), { parse_mode: 'HTML' }));
   bot.command('kurs', async (ctx) => {
     const r = await refreshRate();
-    ctx.reply(`💱 CBU: 1$ = <b>${fmt(r)}</b> so'm${getSetting('usd_rate_date') ? ` (${getSetting('usd_rate_date')})` : ''}`, { parse_mode: 'HTML' });
+    const rd = await getSetting('usd_rate_date');
+    ctx.reply(`💱 CBU: 1$ = <b>${fmt(r)}</b> so'm${rd ? ` (${rd})` : ''}`, { parse_mode: 'HTML' });
   });
-  bot.command('hamyon', (ctx) => ctx.reply(walletBalances().map((w) => `${w.icon} ${esc(w.name)}: <b>${money(w.balance, w.currency)}</b>`).join('\n'), { parse_mode: 'HTML' }));
+  bot.command('hamyon', async (ctx) => ctx.reply((await walletBalances()).map((w) => `${w.icon} ${esc(w.name)}: <b>${money(w.balance, w.currency)}</b>`).join('\n'), { parse_mode: 'HTML' }));
   bot.command('undo', async (ctx) => {
-    const t = lastTx();
+    const t = await lastTx();
     if (!t) return ctx.reply('Yozuv yo\'q.');
-    deleteTx(t.id);
+    await deleteTx(t.id);
     ctx.reply(`↩️ Bekor qilindi: ${t.icon} ${esc(t.title)} ${money(t.amount, t.currency)}`, { parse_mode: 'HTML' });
   });
   bot.command('export', async (ctx) => {
@@ -304,7 +308,7 @@ if (bot) {
     if (p.kind === 'error') return ctx.reply(p.error);
 
     try {
-      const r = commitParsed(p);
+      const r = await commitParsed(p);
       return ctx.reply(r.text, r.extra);
     } catch (e) {
       return ctx.reply('⚠️ ' + e.message);
@@ -342,36 +346,37 @@ if (bot) {
   // ---------- AI natijasini tasdiqlash ----------
   bot.callbackQuery(/^ai:(ok|no|cat|bk|tt):([0-9a-f]+)$/, async (ctx) => {
     const [, act, id] = ctx.match;
-    const pend = getPending(id);
+    const pend = await getPending(id);
     if (!pend) {
       await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } }).catch(() => {});
       return ctx.answerCallbackQuery("Muddati o'tdi, qaytadan yuboring");
     }
     try {
       if (act === 'no') {
-        pending.delete(id);
+        await takePending(id);
         await ctx.editMessageText(`${pend.icon} «${esc(pend.heard)}»\n\n❌ Bekor qilindi`, { parse_mode: 'HTML' });
         return ctx.answerCallbackQuery('Bekor qilindi');
       }
       if (act === 'ok') {
-        pending.delete(id);
-        const r = commitParsed(pend.p, { category_id: pend.category_id });
+        if (!await takePending(id)) return ctx.answerCallbackQuery('Allaqachon bajarilgan');
+        const r = await commitParsed(pend.p, { category_id: pend.category_id });
         await ctx.editMessageText(r.text, r.extra);
         return ctx.answerCallbackQuery('Saqlandi');
       }
       if (act === 'cat') {
-        await ctx.editMessageReplyMarkup({ reply_markup: aiCatKeyboard(id, pend) });
+        await ctx.editMessageReplyMarkup({ reply_markup: await aiCatKeyboard(id, pend) });
         return ctx.answerCallbackQuery();
       }
       if (act === 'tt') {
         pend.p.type = pend.p.type === 'income' ? 'expense' : 'income';
         pend.category_id = null;
-        await ctx.editMessageText(...previewMsg(id, pend));
-        await ctx.editMessageReplyMarkup({ reply_markup: aiCatKeyboard(id, pend) }).catch(() => {});
+        await ctx.editMessageText(...await previewMsg(id, pend));
+        await savePending(id, pend);
+        await ctx.editMessageReplyMarkup({ reply_markup: await aiCatKeyboard(id, pend) }).catch(() => {});
         return ctx.answerCallbackQuery(pend.p.type === 'income' ? 'Kirim' : 'Chiqim');
       }
       // bk — orqaga
-      await ctx.editMessageText(...previewMsg(id, pend));
+      await ctx.editMessageText(...await previewMsg(id, pend));
       return ctx.answerCallbackQuery();
     } catch (e) {
       return ctx.answerCallbackQuery(e.message.slice(0, 190));
@@ -379,19 +384,21 @@ if (bot) {
   });
 
   bot.callbackQuery(/^ai:sc:([0-9a-f]+):(\d+)$/, async (ctx) => {
-    const pend = getPending(ctx.match[1]);
+    const pend = await getPending(ctx.match[1]);
     if (!pend) return ctx.answerCallbackQuery("Muddati o'tdi, qaytadan yuboring");
-    const c = getCategory(Number(ctx.match[2]));
+    const c = await getCategory(Number(ctx.match[2]));
     if (!c) return ctx.answerCallbackQuery('Topilmadi');
     pend.category_id = c.id;
     pend.p.type = c.kind;
-    await ctx.editMessageText(...previewMsg(ctx.match[1], pend)).catch(() => {});
+    const msg = await previewMsg(ctx.match[1], pend);
+    await savePending(ctx.match[1], pend);
+    await ctx.editMessageText(...msg).catch(() => {});
     return ctx.answerCallbackQuery(`${c.icon} ${c.name}`);
   });
 
   bot.callbackQuery(/^undo:(\d+)$/, async (ctx) => {
     try {
-      const t = deleteTx(Number(ctx.match[1]));
+      const t = await deleteTx(Number(ctx.match[1]));
       await ctx.editMessageText(`↩️ Bekor qilindi: ${t.icon} ${esc(t.title)} ${money(t.amount, t.currency)}`, { parse_mode: 'HTML' });
       await ctx.answerCallbackQuery('Bekor qilindi');
     } catch (e) { await ctx.answerCallbackQuery(e.message); }
@@ -399,24 +406,24 @@ if (bot) {
 
   bot.callbackQuery(/^cat:(\d+):(\d+)$/, async (ctx) => {
     try {
-      const tx = setTxCategory(Number(ctx.match[1]), Number(ctx.match[2]));
-      await ctx.editMessageText(txText(tx), { parse_mode: 'HTML', reply_markup: catKeyboard(tx) });
+      const tx = await setTxCategory(Number(ctx.match[1]), Number(ctx.match[2]));
+      await ctx.editMessageText(await txText(tx), { parse_mode: 'HTML', reply_markup: await catKeyboard(tx) });
       await ctx.answerCallbackQuery(`${tx.cat_icon} ${tx.cat_name}`);
     } catch (e) { await ctx.answerCallbackQuery(e.message); }
   });
 
   bot.callbackQuery(/^xz:(\d+)$/, async (ctx) => {
     try {
-      const tx = xaznaMove({ dir: 'in', amount: Number(ctx.match[1]) });
+      const tx = await xaznaMove({ dir: 'in', amount: Number(ctx.match[1]) });
       await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } });
-      await ctx.reply(`🏦 Xaznaga o'tkazildi: <b>${fmt(tx.amount)}</b>\n\n${xaznaText()}`, { parse_mode: 'HTML' });
+      await ctx.reply(`🏦 Xaznaga o'tkazildi: <b>${fmt(tx.amount)}</b>\n\n${await xaznaText()}`, { parse_mode: 'HTML' });
       await ctx.answerCallbackQuery('Xaznaga qo\'shildi');
     } catch (e) { await ctx.answerCallbackQuery(e.message); }
   });
 
   bot.callbackQuery(/^rec:(\d+)$/, async (ctx) => {
     try {
-      const tx = payRecurring(Number(ctx.match[1]));
+      const tx = await payRecurring(Number(ctx.match[1]));
       await ctx.editMessageText(`✅ To'landi: ${esc(tx.note)} — ${fmt(tx.amount)} so'm`, { parse_mode: 'HTML' });
       await ctx.answerCallbackQuery('Yozildi');
     } catch (e) { await ctx.answerCallbackQuery(e.message); }
@@ -424,11 +431,11 @@ if (bot) {
 
   bot.callbackQuery('sal:yes', async (ctx) => {
     try {
-      const amount = Number(getSetting('expected_income')) || 0;
+      const amount = Number(await getSetting('expected_income')) || 0;
       if (!amount) return ctx.answerCallbackQuery('Sozlamalarda oylik summasi yo\'q');
-      const cat = db.prepare("SELECT * FROM categories WHERE kind='income' AND name='Oylik'").get();
-      const tx = addTx({ type: 'income', amount, category_id: cat?.id, note: 'Oylik' });
-      const pct = Number(getSetting('xazna_percent')) || 0;
+      const cat = await db.get("SELECT * FROM categories WHERE kind='income' AND name='Oylik'");
+      const tx = await addTx({ type: 'income', amount, category_id: cat?.id, note: 'Oylik' });
+      const pct = Number(await getSetting('xazna_percent')) || 0;
       const part = Math.round((amount * pct) / 100);
       const kb = new InlineKeyboard();
       if (part > 0) kb.text(`🏦 Xaznaga ${pct}% (${fmt(part)})`, `xz:${part}`);
@@ -446,18 +453,7 @@ if (bot) {
 
 export async function setupBot() {
   if (!bot) return;
-  await bot.api.setMyCommands([
-    { command: 'bugun', description: 'Bugungi holat' },
-    { command: 'limit', description: "Qancha ishlatsam bo'ladi" },
-    { command: 'oy', description: 'Oylik hisobot' },
-    { command: 'xazna', description: 'Xazna' },
-    { command: 'qarzlar', description: 'Qarzlar' },
-    { command: 'hamyon', description: 'Hamyonlar' },
-    { command: 'kurs', description: 'Dollar kursi' },
-    { command: 'undo', description: 'Oxirgi yozuvni bekor qilish' },
-    { command: 'export', description: 'Excel fayl' },
-    { command: 'yordam', description: 'Yordam' },
-  ]);
+  await bot.api.setMyCommands(COMMANDS);
   if (config.webappUrl?.startsWith('https://')) {
     await bot.api.setChatMenuButton({ chat_id: config.ownerId, menu_button: { type: 'web_app', text: 'Hisobchi', web_app: { url: config.webappUrl } } });
   }

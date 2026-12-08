@@ -39,4 +39,4 @@ fi
 echo ".env yangilandi (WEBAPP_URL)."
 
 # d) Ilova
-npm start
+BOT_MODE=polling npm start

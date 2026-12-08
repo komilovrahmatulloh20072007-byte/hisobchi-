@@ -5,3 +5,8 @@ logs
 *.db
 *.db-wal
 *.db-shm
+.vercel
+.env*.local
+
+.vercel
+.env*

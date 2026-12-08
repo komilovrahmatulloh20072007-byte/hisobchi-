@@ -1,15 +1,51 @@
-import Database from 'better-sqlite3';
+// Ma'lumotlar bazasi: @libsql/client (Turso yoki lokal fayl). Barcha chaqiruvlar asinxron.
+import { createClient } from '@libsql/client';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 
-fs.mkdirSync(path.dirname(path.resolve(config.dbPath)), { recursive: true });
+const remoteUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+export const isRemote = !!remoteUrl;
+if (!isRemote) fs.mkdirSync(path.dirname(path.resolve(config.dbPath)), { recursive: true });
 
-export const db = new Database(config.dbPath);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+export const client = createClient(isRemote
+  ? { url: remoteUrl, authToken: (process.env.TURSO_AUTH_TOKEN || '').trim() || undefined }
+  : { url: 'file:' + config.dbPath });
 
-db.exec(`
+// Tranzaksiya ichida bo'lsak — o'sha tranzaksiya orqali, aks holda oddiy client orqali
+const als = new AsyncLocalStorage();
+const fix = (args) => args.map((a) => (a === undefined ? null : a));
+const plain = (rs) => rs.rows.map((r) => Object.fromEntries(rs.columns.map((c, i) => [c, r[i]])));
+const exec = (sql, args) => (als.getStore() || client).execute({ sql, args: fix(args) });
+
+export const db = {
+  async all(sql, ...args) { return plain(await exec(sql, args)); },
+  async get(sql, ...args) { return (await db.all(sql, ...args))[0]; },
+  async run(sql, ...args) {
+    const r = await exec(sql, args);
+    return { changes: r.rowsAffected, lastInsertRowid: r.lastInsertRowid == null ? null : Number(r.lastInsertRowid) };
+  },
+  // better-sqlite3 dagi kabi: db.transaction(fn) => async (...args). Ichma-ich chaqiruv tashqi tranzaksiyaga qo'shiladi
+  transaction(fn) {
+    return async (...args) => {
+      if (als.getStore()) return fn(...args);
+      const tx = await client.transaction('write');
+      try {
+        const res = await als.run(tx, () => fn(...args));
+        await tx.commit();
+        return res;
+      } catch (e) {
+        await tx.rollback().catch(() => {});
+        throw e;
+      } finally {
+        tx.close();
+      }
+    };
+  },
+};
+
+export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 
 CREATE TABLE IF NOT EXISTS wallets (
@@ -82,40 +118,41 @@ CREATE TABLE IF NOT EXISTS projects (
   status TEXT DEFAULT 'active',    -- active | done
   created_at TEXT NOT NULL
 );
-`);
 
-// ---------- boshlang'ich ma'lumotlar ----------
-const seedCount = db.prepare('SELECT COUNT(*) c FROM categories').get().c;
-if (!seedCount) {
-  const ins = db.prepare('INSERT INTO categories(name, icon, kind, keywords, is_fallback) VALUES (?,?,?,?,?)');
-  const seed = db.transaction(() => {
-    [
-      ['Ovqat', '🍔', 'expense', 'ovqat,tushlik,nonushta,kechki,kafe,choy,kofe,non,market,oziq,lavash,somsa,osh,burger,pitsa,shashlik,restoran,obed'],
-      ["Yo'l", '🚇', 'expense', 'yol,metro,avtobus,taksi,taxi,benzin,yandex,mashina,proyezd,poezd'],
-      ['Aloqa', '📱', 'expense', 'internet,telefon,aloqa,uzmobile,beeline,ucell,mobiuz,humans,tarif'],
-      ["Ko'ngilochar", '🎮', 'expense', 'kino,oyin,dam,konsert,kongilochar,playstation,bowling,park'],
-      ['Kiyim', '👕', 'expense', 'kiyim,oyoq,krossovka,futbolka,shim,kurtka,poyabzal'],
-      ['Uy', '🏠', 'expense', 'ijara,kommunal,svet,gaz,suv,uy,kvartira'],
-      ["Sog'liq", '💊', 'expense', 'dori,apteka,shifokor,doktor,klinika,sogliq'],
-      ["Ta'lim", '📚', 'expense', 'kurs,kitob,talim,dars,oqish'],
-      ["Sovg'a", '🎁', 'expense', 'sovga,gul,tort,tugilgan'],
-      ['Obuna', '🎧', 'expense', 'obuna,spotify,netflix,youtube,claude,chatgpt,icloud,premium'],
-      ['Sport', '🏋️', 'expense', 'sport,zal,fitnes,trener'],
-      ['Boshqa', '🏷', 'expense', '', 1],
-      ['Oylik', '💼', 'income', 'oylik,maosh,zp,zarplata,avans'],
-      ['Bonus', '⭐', 'income', 'bonus,premiya,mukofot'],
-      ['Freelance', '💻', 'income', 'freelance,frilans,loyiha,kwork,landing,buyurtma,mijoz'],
-      ["Sovg'a (kirim)", '🎉', 'income', 'hadya'],
-      ['Boshqa kirim', '➕', 'income', '', 1],
-    ].forEach(([n, i, k, kw, fb]) => ins.run(n, i, k, kw, fb || 0));
+-- Ovozli/AI tasdiqlarini kutish (serverless uchun xotira o'rniga)
+CREATE TABLE IF NOT EXISTS pending (
+  id TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pending_exp ON pending(expires_at);
 
-    const w = db.prepare('INSERT INTO wallets(name, icon, currency, is_default) VALUES (?,?,?,?)');
-    w.run('Naqd', '💵', 'UZS', 0);
-    w.run('Karta', '💳', 'UZS', 1);
-    w.run('Dollar', '🇺🇸', 'USD', 0);
-  });
-  seed();
-}
+-- Webhook: Telegram qayta yuborgan update'ni ikki marta bajarmaslik uchun
+CREATE TABLE IF NOT EXISTS tg_updates (
+  update_id INTEGER PRIMARY KEY,
+  at INTEGER NOT NULL
+);
+`;
+
+const SEED_CATEGORIES = [
+  ['Ovqat', '🍔', 'expense', 'ovqat,tushlik,nonushta,kechki,kafe,choy,kofe,non,market,oziq,lavash,somsa,osh,burger,pitsa,shashlik,restoran,obed'],
+  ["Yo'l", '🚇', 'expense', 'yol,metro,avtobus,taksi,taxi,benzin,yandex,mashina,proyezd,poezd'],
+  ['Aloqa', '📱', 'expense', 'internet,telefon,aloqa,uzmobile,beeline,ucell,mobiuz,humans,tarif'],
+  ["Ko'ngilochar", '🎮', 'expense', 'kino,oyin,dam,konsert,kongilochar,playstation,bowling,park'],
+  ['Kiyim', '👕', 'expense', 'kiyim,oyoq,krossovka,futbolka,shim,kurtka,poyabzal'],
+  ['Uy', '🏠', 'expense', 'ijara,kommunal,svet,gaz,suv,uy,kvartira'],
+  ["Sog'liq", '💊', 'expense', 'dori,apteka,shifokor,doktor,klinika,sogliq'],
+  ["Ta'lim", '📚', 'expense', 'kurs,kitob,talim,dars,oqish'],
+  ["Sovg'a", '🎁', 'expense', 'sovga,gul,tort,tugilgan'],
+  ['Obuna', '🎧', 'expense', 'obuna,spotify,netflix,youtube,claude,chatgpt,icloud,premium'],
+  ['Sport', '🏋️', 'expense', 'sport,zal,fitnes,trener'],
+  ['Boshqa', '🏷', 'expense', '', 1],
+  ['Oylik', '💼', 'income', 'oylik,maosh,zp,zarplata,avans'],
+  ['Bonus', '⭐', 'income', 'bonus,premiya,mukofot'],
+  ['Freelance', '💻', 'income', 'freelance,frilans,loyiha,kwork,landing,buyurtma,mijoz'],
+  ["Sovg'a (kirim)", '🎉', 'income', 'hadya'],
+  ['Boshqa kirim', '➕', 'income', '', 1],
+];
 
 const DEFAULT_SETTINGS = {
   expected_income: '0',   // kutilayotgan oylik kirim (so'm)
@@ -127,11 +164,30 @@ const DEFAULT_SETTINGS = {
   usd_rate: '12800',
   usd_rate_date: '',
 };
-const insSetting = db.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)');
-for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) insSetting.run(k, v);
 
-export const getSetting = (key) => db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value ?? null;
+// Schema + seed: idempotent, har jarayonda bir marta (lazy)
+async function init() {
+  await client.executeMultiple(SCHEMA);
+  const { c } = await db.get('SELECT COUNT(*) c FROM categories');
+  const stmts = [];
+  if (!c) {
+    for (const [n, i, k, kw, fb] of SEED_CATEGORIES) {
+      stmts.push({ sql: 'INSERT INTO categories(name, icon, kind, keywords, is_fallback) VALUES (?,?,?,?,?)', args: [n, i, k, kw, fb || 0] });
+    }
+    const w = 'INSERT INTO wallets(name, icon, currency, is_default) VALUES (?,?,?,?)';
+    stmts.push({ sql: w, args: ['Naqd', '💵', 'UZS', 0] }, { sql: w, args: ['Karta', '💳', 'UZS', 1] }, { sql: w, args: ['Dollar', '🇺🇸', 'USD', 0] });
+  }
+  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) stmts.push({ sql: 'INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)', args: [k, v] });
+  await client.batch(stmts, 'write');
+}
+let readyP = null;
+export function ready() {
+  if (!readyP) readyP = init().catch((e) => { readyP = null; throw e; });
+  return readyP;
+}
+
+export const getSetting = async (key) => (await db.get('SELECT value FROM settings WHERE key=?', key))?.value ?? null;
 export const setSetting = (key, value) =>
-  db.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
-export const getSettings = () => Object.fromEntries(db.prepare('SELECT key, value FROM settings').all().map((r) => [r.key, r.value]));
+  db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, String(value));
+export const getSettings = async () => Object.fromEntries((await db.all('SELECT key, value FROM settings')).map((r) => [r.key, r.value]));
 export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS).filter((k) => !k.startsWith('usd_'));

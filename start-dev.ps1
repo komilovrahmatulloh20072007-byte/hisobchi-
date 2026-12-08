@@ -64,7 +64,9 @@ try {
     [IO.File]::WriteAllText($envPath, (($lines -join $nl) + $nl), $utf8)
     Write-Host ".env yangilandi (WEBAPP_URL)."
 
-    # d) Ilovani ishga tushirish
+    # d) Ilovani ishga tushirish (lokal: polling). Diqqat: polling production webhook'ni o'chiradi —
+    #    lokal ishdan keyin qayta yoqing: node scripts/set-webhook.js https://<loyiha>.vercel.app
+    $env:BOT_MODE = 'polling'
     npm start
 }
 finally {

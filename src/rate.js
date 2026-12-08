@@ -1,6 +1,6 @@
 import { getSetting, setSetting } from './db.js';
 
-export const usdRate = () => Number(getSetting('usd_rate')) || 12800;
+export const usdRate = async () => Number(await getSetting('usd_rate')) || 12800;
 
 // Markaziy bank kursi
 export async function refreshRate() {
@@ -12,8 +12,8 @@ export async function refreshRate() {
     const j = await r.json();
     const rate = parseFloat(j?.[0]?.Rate);
     if (rate > 0) {
-      setSetting('usd_rate', rate);
-      setSetting('usd_rate_date', j[0].Date || '');
+      await setSetting('usd_rate', rate);
+      await setSetting('usd_rate_date', j[0].Date || '');
     }
   } catch (e) {
     console.warn('⚠️ Kurs olinmadi:', e.message);
