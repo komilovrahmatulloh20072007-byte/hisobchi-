@@ -20,7 +20,8 @@ if (!process.env.VERCEL) {
 
   refreshRate();
 
-  const mode = (process.env.BOT_MODE || 'polling').toLowerCase();
+  // BOT_DRY_RUN=1 — sinov: Telegram'ga ulanmaydi, update'lar faqat /api/bot orqali
+  const mode = process.env.BOT_DRY_RUN === '1' ? 'webhook' : (process.env.BOT_MODE || 'polling').toLowerCase();
   if (!bot) {
     console.warn('ℹ️  BOT_TOKEN yo\'q — faqat WebApp ishlayapti.');
   } else if (mode !== 'polling') {

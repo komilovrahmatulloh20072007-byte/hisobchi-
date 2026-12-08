@@ -1,25 +1,48 @@
 // ================= Asosiy =================
 const tg = window.Telegram?.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
+if (tg) { try { tg.ready(); tg.expand(); } catch {} }
 
-const $ = (s, el = document) => el.querySelector(s);
-const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const fmt = (n) => Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-const money = (n, cur = 'UZS') => (cur === 'USD' ? '$' + (Math.round(n * 100) / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ') : fmt(n));
+const $ = (s, e = document) => e.querySelector(s);
+const $$ = (s, e = document) => [...e.querySelectorAll(s)];
+const f = (n) => Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const fu = (n) => (Math.round((Number(n) || 0) * 100) / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const money = (n, cur = 'UZS') => (cur === 'USD' ? '$' + fu(n) : f(n));
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const haptic = (t = 'light') => { try { tg?.HapticFeedback?.impactOccurred(t); } catch {} };
-const MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
-const hDate = (s) => { if (!s) return ''; const [, m, d] = s.slice(0, 10).split('-').map(Number); return `${d}-${MONTHS[m - 1]}`; };
-const hTime = (s) => {
-  const d = new Date(s.replace(' ', 'T')), now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  const y = new Date(now); y.setDate(now.getDate() - 1);
-  if (sameDay) return s.slice(11, 16);
-  if (d.toDateString() === y.toDateString()) return 'Kecha';
-  return `${d.getDate()}-${MONTHS[d.getMonth()].slice(0, 3)}`;
-};
+const hapticOk = () => { try { tg?.HapticFeedback?.notificationOccurred('success'); } catch {} };
+const normKey = (s) => String(s || '').trim().toLowerCase().replace(/[ʻ’'`‘]/g, '');
 
-const state = { screen: 'home', meta: null, period: 'month', debtFilter: 'all' };
+const MON = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
+const MONC = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
+const dObj = (s) => { const [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
+const hd = (s) => { if (!s) return ''; const d = dObj(s); return `${d.getDate()}-${MON[d.getMonth()]}`; };
+const hds = (s) => { if (!s) return ''; const d = dObj(s); return `${d.getDate()}-${MON[d.getMonth()].slice(0, 3)}`; };
+const monthName = (k) => { const [y, m] = String(k).split('-').map(Number); return `${MONC[m - 1]} ${y}`; };
+
+const state = { screen: 'home', meta: null, debtF: 'all', per: 'month', goal: null, names: [], person: null, rec: [] };
+const today = () => state.meta?.today || new Date().toISOString().slice(0, 10);
+const diff = (s) => Math.round((dObj(s) - dObj(today())) / 864e5);
+const cats = (kind) => (state.meta?.categories || []).filter((c) => !kind || c.kind === kind);
+const catById = (id) => (state.meta?.categories || []).find((c) => c.id === Number(id));
+const fallbackCat = (kind) => cats(kind).find((c) => c.is_fallback) || cats(kind)[cats(kind).length - 1];
+
+// "500k", "1.2mln", "3 500 000", "300$" → {amount, currency}
+function parseAmt(v) {
+  const s = String(v ?? '').toLowerCase().replace(/(\d)[\s ](?=\d{3}(?:\D|$))/g, '$1');
+  const m = s.match(/(\$)?\s*(\d+(?:[.,]\d+)?)\s*(\$|usd|dollar|mlrd|mln|million|ming|k|к)?/);
+  if (!m) return null;
+  let n = parseFloat(m[2].replace(',', '.'));
+  const u = m[3] || '';
+  let currency = 'UZS';
+  if (m[1] || ['$', 'usd', 'dollar'].includes(u)) currency = 'USD';
+  else if (u === 'k' || u === 'к' || u === 'ming') n *= 1e3;
+  else if (u === 'mln' || u === 'million') n *= 1e6;
+  else if (u === 'mlrd') n *= 1e9;
+  if (!(n > 0)) return null;
+  return { amount: currency === 'USD' ? Math.round(n * 100) / 100 : Math.round(n), currency };
+}
+// Qarz, maqsad, oylik — faqat so'm (dollar kurs bo'yicha)
+const somOf = (v) => { const a = parseAmt(v); if (!a) return null; return a.currency === 'USD' ? Math.round(a.amount * (state.meta?.rate || 12800)) : a.amount; };
 
 async function api(path, { method = 'GET', body } = {}) {
   const r = await fetch('/api' + path, {
@@ -28,382 +51,764 @@ async function api(path, { method = 'GET', body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'Xato ' + r.status);
+  if (!r.ok) { const e = new Error(j.error || 'Xato ' + r.status); e.status = r.status; throw e; }
   return j;
 }
 
-let toastT;
-function toast(msg, err = false) {
+let tt;
+function toast(m, err = false) {
   const t = $('#toast');
-  t.textContent = msg; t.classList.toggle('err', err); t.classList.add('on');
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600);
+  t.textContent = m; t.classList.toggle('err', !!err); t.classList.add('on');
+  clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 2400);
   if (err) { try { tg?.HapticFeedback?.notificationOccurred('error'); } catch {} }
 }
 
 // ================= Tema =================
-const moon = '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>';
-const sun = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>';
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
-  $('#themeIc').innerHTML = t === 'dark' ? sun : moon;
-  const bg = t === 'dark' ? '#05080a' : '#f3f7f1';
+  const bg = t === 'dark' ? '#05080a' : '#e9f0e7';
   $('meta[name=theme-color]').content = bg;
   try { tg?.setHeaderColor?.(bg); tg?.setBackgroundColor?.(bg); } catch {}
   try { localStorage.setItem('hb-theme', t); } catch {}
+  const b = $('#thBtn'); if (b) b.textContent = t === 'dark' ? '☀️' : '🌙';
 }
-let saved = null; try { saved = localStorage.getItem('hb-theme'); } catch {}
-setTheme(saved || (tg?.colorScheme === 'dark' ? 'dark' : 'light'));
-$('#themeBtn').onclick = () => { haptic(); setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); };
+let savedTheme = null; try { savedTheme = localStorage.getItem('hb-theme'); } catch {}
+setTheme(savedTheme || (tg?.colorScheme === 'light' ? 'light' : 'dark'));
 
 const user = tg?.initDataUnsafe?.user;
-if (user) { $('#ava').textContent = (user.first_name || 'H')[0].toUpperCase(); }
-const hr = new Date().getHours();
-$('#greet').textContent = (hr < 12 ? 'Xayrli tong' : hr < 18 ? 'Xayrli kun' : 'Xayrli kech') + (user?.first_name ? `, ${user.first_name}` : '') + ' 👋';
+
+// ================= Sheet / picker =================
+let pickerDone = null;
+function syncBack() {
+  const open = $('#sheet').classList.contains('on') || $('#picker').classList.contains('on');
+  try { open ? tg?.BackButton?.show() : tg?.BackButton?.hide(); } catch {}
+}
+function openSheet(html, mount) {
+  $('#sb').innerHTML = html;
+  $('#sheet').classList.add('on'); $('#scrim').classList.add('on');
+  $('#sheet').scrollTop = 0;
+  syncBack();
+  mount?.($('#sb'));
+}
+function closeSheet() {
+  $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on');
+  stopMic?.();
+  syncBack();
+}
+function closePicker(v = null) {
+  $('#picker').classList.remove('on'); $('#scrim2').classList.remove('on');
+  const d = pickerDone; pickerDone = null; d?.(v);
+  syncBack();
+}
+function pick(title, opts, cur) {
+  return new Promise((res) => {
+    pickerDone?.(null);
+    pickerDone = res;
+    $('#pb').innerHTML = `<h3>${title}</h3>${opts.map((o) => `<div class="opt ${String(o.v) === String(cur) ? 'on' : ''}" data-v="${esc(o.v)}"><span class="oi">${o.i || '•'}</span>${esc(o.t)}<span class="rd"></span></div>`).join('')}`;
+    $('#picker').classList.add('on'); $('#scrim2').classList.add('on');
+    $('#picker').scrollTop = 0;
+    syncBack();
+    $$('.opt', $('#pb')).forEach((o) => o.onclick = () => {
+      haptic();
+      $$('.opt', $('#pb')).forEach((x) => x.classList.remove('on')); o.classList.add('on');
+      setTimeout(() => closePicker(o.dataset.v), 180);
+    });
+  });
+}
+$('#scrim').onclick = closeSheet;
+$('#xc').onclick = closeSheet;
+$('#scrim2').onclick = () => closePicker(null);
+$('#xc2').onclick = () => closePicker(null);
+try { tg?.BackButton?.onClick?.(() => { if ($('#picker').classList.contains('on')) closePicker(null); else closeSheet(); }); } catch {}
+
+const selBtn = (id, ic, t) => `<button type="button" class="sel" id="${id}"><span class="si">${ic}</span><span>${esc(t)}</span><span class="ch">›</span></button>`;
+const setSel = (id, ic, t) => { const b = $('#' + id); if (b) b.innerHTML = `<span class="si">${ic}</span><span>${esc(t)}</span><span class="ch">›</span>`; };
+const catOpts = (kind) => cats(kind).map((c) => ({ v: c.id, i: c.icon, t: c.name }));
+
+// Tasdiq oynasi (hamma yangi yozuvlar uchun). lines: [[label, html]]
+function confirmSheet({ icon, amt, amtCls, lines, q = "To'g'rimi?", ok = '✅ Saqlash', back, onOk, after, danger }) {
+  openSheet(`<h3>Tasdiqlang</h3><div class="confirm">
+    <div class="cic" style="${danger ? 'background:var(--rs)' : ''}">${icon}</div>
+    ${amt ? `<div class="camt num ${amtCls || ''}">${amt}</div>` : ''}
+    <div style="margin-top:10px">${lines.map(([a, b]) => `<div class="cl"><span>${a}</span><b>${b}</b></div>`).join('')}</div></div>
+    <div class="q">${q}</div>
+    <div class="btns"><button class="btn gh" id="cBack">${back ? "✏️ O'zgartirish" : 'Bekor'}</button><button class="btn ${danger ? 'rd' : 'g'}" id="cOk" style="${danger ? 'background:linear-gradient(135deg,#e11d48,#fb7185);color:#fff' : ''}">${ok}</button></div>`,
+  () => {
+    $('#cOk').onclick = async () => {
+      const b = $('#cOk'); b.disabled = true;
+      try {
+        const msg = await onOk();
+        closeSheet(); hapticOk();
+        if (msg) toast(msg);
+        refresh();
+        if (after) setTimeout(after, 450);
+      } catch (e) { toast(e.message, true); b.disabled = false; }
+    };
+    $('#cBack').onclick = () => (back ? back() : closeSheet());
+  });
+}
+const askDelete = (what, fn, after) => confirmSheet({
+  icon: '🗑', lines: [["O'chiriladi", what]], q: "Rostdan o'chirilsinmi?", ok: "O'chirish", danger: true,
+  onOk: async () => { const m = await fn(); return m || "O'chirildi"; }, after,
+});
+
+// Tahrir oynalari: to'g'ridan-to'g'ri saqlash
+async function saveDirect(btn, fn, after) {
+  btn.disabled = true;
+  try {
+    const msg = await fn();
+    closeSheet(); hapticOk(); toast(msg || 'Saqlandi ✓');
+    refresh();
+    if (after) setTimeout(after, 450);
+  } catch (e) { toast(e.message, true); btn.disabled = false; }
+}
 
 // ================= Navigatsiya =================
 $$('.nb').forEach((b) => b.onclick = () => { haptic(); show(b.dataset.s); });
 async function show(s) {
   state.screen = s;
   $$('.nb').forEach((x) => x.classList.toggle('on', x.dataset.s === s));
-  $$('.screen').forEach((x) => x.classList.toggle('on', x.id === 's-' + s));
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  $$('.scr').forEach((x) => x.classList.toggle('on', x.id === 's-' + s));
+  window.scrollTo({ top: 0 });
   await render(s);
 }
 async function render(s = state.screen) {
   try {
     if (s === 'home') await renderHome();
     if (s === 'debt') await renderDebts();
-    if (s === 'rep') await renderReport();
+    if (s === 'rep') await renderRep();
     if (s === 'plan') await renderPlan();
   } catch (e) {
-    $('#s-' + s).innerHTML = `<div class="glass empty"><div class="e">⚠️</div>${esc(e.message)}</div>`;
+    $('#s-' + s).innerHTML = errCard(e);
   }
 }
+const errCard = (e) => `<div class="glass empty" style="margin-top:40px"><div class="e">${e.status === 401 ? '🔒' : '⚠️'}</div>${e.status === 401 ? 'Ilovani Telegram ichidan oching' : esc(e.message)}</div>`;
 async function loadMeta() { state.meta = await api('/meta'); }
 async function refresh() { await loadMeta().catch(() => {}); await render(); }
 
-const cats = (kind) => state.meta.categories.filter((c) => c.kind === kind);
-const wallets = () => state.meta.wallets;
-const defWallet = () => wallets().find((w) => w.is_default) || wallets()[0];
-
-// ================= Asosiy sahifa =================
-function txRow(t, del = false) {
-  const plus = t.sign > 0;
-  const neutral = ['transfer_in', 'transfer_out', 'adjust_plus', 'adjust_minus', 'xazna_in', 'xazna_out'].includes(t.type);
-  return `<div class="row">
-    <div class="ri">${esc(t.icon || '•')}</div>
-    <div class="rt"><b>${esc(t.title || '')}</b><small>${esc([t.note, t.wallet_name].filter(Boolean).join(' · '))}</small></div>
-    <div class="amt num ${plus ? 'p' : ''} ${neutral ? 'n' : ''}">${plus ? '+' : '−'}${money(t.amount, t.currency)}<small>${hTime(t.created_at)}</small></div>
-    ${del ? `<button class="x" data-act="tx-del" data-id="${t.id}">✕</button>` : ''}
+// ================= Bosh sahifa =================
+let dash = null;
+async function renderHome() {
+  dash = await api('/dashboard');
+  const c = dash.plan, neg = c.todayLeft < 0;
+  const hr = new Date().getHours();
+  const greet = (hr < 12 ? 'Xayrli tong' : hr < 18 ? 'Xayrli kun' : 'Xayrli kech') + (user?.first_name ? `, ${user.first_name}` : '') + ' 👋';
+  let lastD = '', tl = '';
+  (dash.timeline || []).forEach((e) => {
+    if (e.date !== lastD) { tl += `<div class="daysep">${esc(e.when)}</div>`; lastD = e.date; }
+    const a = e.sign === '~' ? '~' + f(e.amount) : `${e.sign}${f(e.amount)}`;
+    tl += `<div class="ti ${e.cls || ''}" data-act="${esc(e.act)}"><div class="what"><span>${esc(e.icon)} ${esc(e.title)}<small>${esc(e.sub || '')}</small></span><span style="display:flex;align-items:center"><span class="${e.tone || ''}">${a}</span>${e.btn ? `<span class="act">${esc(e.btn)}</span>` : ''}</span></div></div>`;
+  });
+  const barW = c.daily ? Math.min(100, (c.spentToday / c.daily) * 100) : c.spentToday ? 100 : 0;
+  const B = (n) => `<b style="color:var(--text)">${f(n)}</b>`;
+  $('#s-home').innerHTML = `
+  <div class="hdr"><div class="ava">${esc((user?.first_name || 'H')[0].toUpperCase())}</div><div><small>${esc(greet)}</small><b>Hisobchi</b></div>
+    <button class="ib sp" data-act="settings" aria-label="Sozlamalar">⚙️</button><button class="ib" id="thBtn" data-act="theme" aria-label="Tema">${document.documentElement.dataset.theme === 'dark' ? '☀️' : '🌙'}</button></div>
+  <div class="hero">
+    ${c.estimated ? `<span class="pill o est" data-act="salary">⚠ Taxminiy · ${esc(state.meta?.monthName || '')} oyligi kiritilmagan</span>` : ''}
+    <div class="lbl">${neg ? 'Bugun limitdan oshdingiz' : 'Bugun ishlatishingiz mumkin'}</div>
+    <div class="big num ${neg ? 'neg' : ''}">${neg ? '−' : ''}${f(Math.abs(c.todayLeft))}<span> so'm</span></div>
+    <div class="lbl">${f(c.spentToday)} sarfladingiz · kunlik limit ${f(c.daily)}</div>
+    <div class="bar ${neg ? 'o' : ''} mt2"><i style="width:${Math.max(2, barW)}%"></i></div>
+    <div class="kv mt2"><span class="lbl">Bugun boshqa sarflamasangiz, ertaga</span><span class="num">~${f(c.tomorrow)}</span></div>
+    <div class="kv"><span class="lbl">Oy oxirigacha (${c.daysLeft} kun)</span><span class="num">${f(c.monthLeft)}</span></div>
+  </div>
+  <div class="btns mt"><button class="btn o" data-act="entry:expense">− Chiqim</button><button class="btn g" data-act="entry:income">+ Kirim</button></div>
+  <div class="h3">Bugun va keyingi kunlar <a data-act="alltx">Barcha yozuvlar</a></div>
+  <div class="glass pad"><div class="tl">${tl || '<div class="empty">Hozircha hech narsa yo\'q</div>'}</div></div>
+  <div class="h3">Limit qanday hisoblandi <a data-act="how">Batafsil</a></div>
+  <div class="glass pad" style="font-size:13px;font-weight:700;color:var(--muted);line-height:1.6">
+    Oylik ${B(c.salary)}${c.extra ? ` + qo'shimcha ${B(c.extra)}` : ''}${c.carry ? ` + o'tgan oydan ${B(c.carry)}` : ''} − maqsadga ${B(c.goalIn)} − majburiy ${B(c.mandatory)} − qarz ${B(c.debtPlan)} − sarflangan ${B(c.spentMonth)} = <b class="${c.monthLeft >= 0 ? 'pos' : 'neg'}">${f(c.monthLeft)}</b> ÷ ${c.daysLeft} kun
   </div>`;
 }
 
-async function renderHome() {
-  const d = await api('/dashboard');
-  const p = d.plan, x = d.xazna;
-  const neg = p.todayLeft < 0;
-  const ring = 238.8 * (1 - Math.min(100, p.usedPct) / 100);
-  $('#s-home').innerHTML = `
-  ${!p.incomeBase ? `<div class="glass tip setup" data-act="settings"><div class="ti">⚙️</div><p><b>Boshlash uchun</b> oylik summangiz va xazna foizini kiriting — kunlik limit shundan hisoblanadi. Bosing →</p></div>` : ''}
-  <div class="hero ${neg ? 'neg' : ''}">
-    <div class="hero-in">
-      <div>
-        <div class="lbl">${neg ? 'Bugun limitdan oshding' : 'Bugun ishlatishing mumkin'}</div>
-        <div class="big num">${neg ? '−' : ''}${fmt(Math.abs(p.todayLeft))}<span>so'm</span></div>
-        <div class="sub">Kunlik limit ${fmt(p.dailyLimit)} · qolgan ${p.daysLeft} kun</div>
-      </div>
-      <div class="ring">
-        <svg width="92" height="92"><circle cx="46" cy="46" r="38" stroke="rgba(255,255,255,.2)" stroke-width="9" fill="none"/><circle cx="46" cy="46" r="38" stroke="#fdba74" stroke-width="9" fill="none" stroke-linecap="round" stroke-dasharray="238.8" stroke-dashoffset="${ring}" style="transition:stroke-dashoffset 1s"/></svg>
-        <div class="c"><div><b>${p.usedPct}%</b>sarflandi</div></div>
-      </div>
-    </div>
-    <div class="hero-foot">
-      <div class="pill"><small>Oy oxirigacha erkin</small><b class="num">${fmt(p.monthLeft)}</b></div>
-      <div class="pill"><small>Seriya</small><b>${p.streak ? '🔥 ' + p.streak + ' kun' : '—'}</b></div>
-    </div>
-  </div>
-
-  <div class="sec">
-    <div class="sec-h"><h3>Xazna</h3><a data-act="settings">Sozlash</a></div>
-    <div class="glass xazna">
-      <div class="xz-top">
-        <div class="xz-ic">🏦</div>
-        <div><small>Yig'ilgan</small><b class="num">${fmt(x.balance)} so'm</b></div>
-        <span class="badge">${x.monthIn >= 0 ? '+' : '−'}${fmt(Math.abs(x.monthIn))} bu oy</span>
-      </div>
-      ${x.goal_amount ? `<div class="goal">
-        <div class="goal-row"><span>🎯 Maqsad: <b>${esc(x.goal_name || 'Maqsad')}</b></span><span><b>${x.goal_pct}%</b> · ${fmt(x.goal_amount)}</span></div>
-        <div class="bar"><i style="width:${Math.max(2, x.goal_pct)}%"></i></div>
-      </div>` : ''}
-      <div class="calc">
-        <h4>Qancha ishlatasan — hisob</h4>
-        <div class="cl"><span class="m">Kirim ${p.actualIncome >= p.expected ? '(haqiqiy)' : '(kutilgan oylik)'}</span><span class="num pos">${fmt(p.incomeBase)}</span></div>
-        <div class="cl"><span class="m">− Xaznaga (${p.xaznaPct}%)</span><span class="num neg">${fmt(p.xaznaPlan)}</span></div>
-        <div class="cl"><span class="m">− Majburiy to'lovlar</span><span class="num neg">${fmt(p.mandatory)}</span></div>
-        <div class="cl"><span class="m">− Qarz qaytarish</span><span class="num neg">${fmt(p.debtPlan)}</span></div>
-        <div class="cl total"><span>Oylik erkin pul</span><span class="num">${fmt(p.free)}</span></div>
-        <div class="cl"><span class="m">Sarflandi</span><span class="num neg">${fmt(p.spentMonth)}</span></div>
-        <div class="cl daily"><span>Qolgan ${fmt(p.monthLeft)} ÷ ${p.daysLeft} kun</span><span class="num">≈ ${fmt(p.dailyLimit)}</span></div>
-      </div>
-      <div class="xz-btns">
-        <button class="btn o" data-act="entry" data-type="xazna">+ Xaznaga</button>
-        <button class="btn ghost" data-act="entry" data-type="xazna" data-dir="out">Xaznadan olish</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="sec">
-    <div class="quick">
-      <div class="glass q" data-act="entry" data-type="income"><div class="qi g">＋</div><small>Kirim</small></div>
-      <div class="glass q" data-act="entry" data-type="expense"><div class="qi o">−</div><small>Chiqim</small></div>
-      <div class="glass q" data-act="entry" data-type="debt" data-dir="took"><div class="qi o">↙</div><small>Qarz oldim</small></div>
-      <div class="glass q" data-act="entry" data-type="debt" data-dir="gave"><div class="qi g">↗</div><small>Qarz berdim</small></div>
-    </div>
-  </div>
-
-  <div class="sec">
-    <div class="sec-h"><h3>Hamyonlar</h3><a data-act="transfer">O'tkazma</a></div>
-    <div class="wallets">
-      ${d.wallets.map((w) => `<div class="glass w" data-act="wallet" data-id="${w.id}">${w.is_default ? '<span class="def">asosiy</span>' : ''}<div class="wi">${esc(w.icon)}</div><small>${esc(w.name)}</small><b class="num">${money(w.balance, w.currency)}</b></div>`).join('')}
-      <div class="glass w add" data-act="wallet-add">+</div>
-    </div>
-  </div>
-
-  ${d.tips.length ? `<div class="sec tips">${d.tips.slice(0, 2).map((t) => `<div class="glass tip"><div class="ti">✨</div><p>${t}</p></div>`).join('')}</div>` : ''}
-
-  <div class="sec">
-    <div class="sec-h"><h3>Oxirgi yozuvlar</h3><a data-act="all-tx">Hammasi</a></div>
-    <div class="glass list">
-      ${d.recent.length ? d.recent.map((t) => txRow(t)).join('') : `<div class="empty"><div class="e">📝</div>Hali yozuv yo'q. Pastdagi <b>+</b> ni bosing yoki botga <b>-25000 ovqat</b> deb yozing.</div>`}
-    </div>
-  </div>`;
+function howSheet() {
+  const c = dash?.plan; if (!c) return;
+  openSheet(`<h3>Limit hisobi</h3><div class="confirm" style="text-align:left">
+    <div class="cl"><span>💼 Oylik ${c.estimated ? '(taxminiy)' : ''}</span><b>${f(c.salary)}</b></div>
+    <div class="cl"><span>➕ Qo'shimcha kirim</span><b class="pos">+${f(c.extra)}</b></div>
+    ${c.carry ? `<div class="cl"><span>↪ O'tgan oydan</span><b class="pos">+${f(c.carry)}</b></div>` : ''}
+    <div class="cl"><span>🎯 Maqsadga o'tkazildi</span><b>−${f(c.goalIn)}</b></div>
+    <div class="cl"><span>🔁 Majburiy to'lovlar</span><b class="neg">−${f(c.mandatory)}</b></div>
+    <div class="cl"><span>🤝 Shu oy qaytariladigan qarz</span><b class="neg">−${f(c.debtPlan)}</b></div>
+    <div class="cl"><span><b style="color:var(--text)">Erkin pul</b></span><b>${f(c.free)}</b></div>
+    <div class="cl"><span>🛒 Sarflandi</span><b class="neg">−${f(c.spentMonth)}</b></div>
+    <div class="cl"><span><b style="color:var(--text)">Qoldi ÷ ${c.daysLeft} kun</b></span><b class="pos">${f(c.daily)} / kun</b></div></div>`);
 }
 
 // ================= Qarzlar =================
+const COL = ['#f97316,#fbbf24', '#16a34a,#22c55e', '#0f9f6e,#34d399', '#ea580c,#fb923c', '#e11d48,#fb7185'];
 async function renderDebts() {
-  const list = await api('/debts');
-  const open = list.filter((d) => !d.closed);
-  const took = open.filter((d) => d.direction === 'took').reduce((s, d) => s + d.remaining, 0);
-  const gave = open.filter((d) => d.direction === 'gave').reduce((s, d) => s + d.remaining, 0);
-  const f = state.debtFilter;
-  const shown = list.filter((d) => f === 'all' ? true : f === 'closed' ? d.closed : !d.closed && d.direction === f);
-  const colors = ['#f97316,#fbbf24', '#16a34a,#22c55e', '#0f9f6e,#34d399', '#ea580c,#fb923c', '#15803d,#4ade80'];
-  const card = (d, i) => {
-    const pct = d.amount ? Math.round((d.paid / d.amount) * 100) : 0;
-    let tag = '';
-    if (d.closed) tag = '<span class="tag gr">Yopilgan</span>';
-    else if (d.days != null) tag = d.days < 0 ? `<span class="tag r">${-d.days} kun o'tdi</span>` : d.days === 0 ? '<span class="tag r">Bugun</span>' : d.days <= 7 ? `<span class="tag o">${d.days} kun qoldi</span>` : `<span class="tag g">${hDate(d.due_date)}</span>`;
-    const took = d.direction === 'took';
-    return `<div class="glass debt ${d.closed ? 'closed' : ''}">
-      <div class="dt"><div class="dav" style="background:linear-gradient(135deg,${colors[i % colors.length]})">${esc(d.person[0]?.toUpperCase() || '?')}</div>
-        <div class="rt"><b>${esc(d.person)}</b><small>${took ? 'Qarz oldim' : 'Qarz berdim'} · ${fmt(d.amount)}</small></div>${tag}</div>
-      <div class="dm"><span>${took ? 'Qaytardim' : 'Qaytdi'}: <b class="num">${fmt(d.paid)}</b></span><span>Qoldi: <b class="num">${fmt(d.remaining)}</b></span></div>
-      <div class="bar ${took ? '' : 'g'}"><i style="width:${Math.max(2, pct)}%"></i></div>
-      <div class="dbtns">
-        ${!d.closed ? `<button class="btn ${took ? 'o' : 'g'}" data-act="debt-pay" data-id="${d.id}">${took ? 'Qaytardim' : 'Pul qaytdi'}</button>` : ''}
-        <button class="btn ghost" data-act="debt-del" data-id="${d.id}">O'chirish</button>
-      </div>
-    </div>`;
-  };
+  const d = await api('/debts/people');
+  state.names = d.names || [];
+  const f0 = state.debtF;
+  const shown = d.people.filter((p) => (f0 === 'all' ? !p.closed : f0 === 'closed' ? p.closed : f0 === 'took' ? p.took > 0 : p.gave > 0));
   $('#s-debt').innerHTML = `
-    <div class="title">Qarzlar</div>
-    <div class="two">
-      <div class="glass sum o"><div class="ar">↙</div><small>Men qarzdorman</small><b class="num">${fmt(took)}</b></div>
-      <div class="glass sum g"><div class="ar">↗</div><small>Menga qarzdor</small><b class="num">${fmt(gave)}</b></div>
-    </div>
-    <div class="glass seg" style="margin-top:14px">
-      ${[['all', 'Hammasi'], ['took', 'Olganlarim'], ['gave', 'Berganlarim'], ['closed', 'Yopilgan']].map(([v, t]) => `<button data-act="dfilter" data-v="${v}" class="${f === v ? 'on' : ''}">${t}</button>`).join('')}
-    </div>
-    ${shown.length ? shown.map(card).join('') : `<div class="glass empty"><div class="e">🤝</div>Qarz yo'q</div>`}
-    <div class="two mt">
-      <button class="btn o" data-act="entry" data-type="debt" data-dir="took">+ Qarz oldim</button>
-      <button class="btn g" data-act="entry" data-type="debt" data-dir="gave">+ Qarz berdim</button>
-    </div>`;
+  <div class="title">Qarzlar <button class="btn g sm" data-act="entry:debt">+ Qarz</button></div>
+  <div class="two"><div class="glass sum"><span class="lbl">↙ Men qarzdorman</span><b class="num neg">${f(d.took)}</b></div><div class="glass sum"><span class="lbl">↗ Menga qarzdor</span><b class="num pos">${f(d.gave)}</b></div></div>
+  <div class="seg mt">${[['all', 'Ochiq'], ['took', 'Olganlarim'], ['gave', 'Berganlarim'], ['closed', 'Yopilgan']].map(([v, t]) => `<button class="${f0 === v ? 'on' : ''}" data-act="dfilter:${v}">${t}</button>`).join('')}</div>
+  <div class="mt">${shown.map((p, i) => {
+    const tag = p.closed ? '<span class="pill gr">Yopilgan ✓</span>' : p.due ? (diff(p.due) < 0 ? `<span class="pill r">${-diff(p.due)} kun o'tdi</span>` : `<span class="pill o">${hds(p.due)}</span>`) : '';
+    return `<div class="glass person" data-act="person:${esc(p.key)}">
+      <div class="pt"><div class="dav" style="background:linear-gradient(135deg,${COL[i % COL.length]})">${esc((p.name[0] || '?').toUpperCase())}</div>
+      <div class="rt"><b>${esc(p.name)}</b><small>${p.count} ta qarz${p.open ? ` · ${p.open} ta ochiq` : ''}</small></div>${tag}</div>
+      <div class="pline">${p.took ? `<span>Men qarzdorman: <b class="neg">${f(p.took)}</b></span>` : ''}${p.gave ? `<span>U qarzdor: <b class="pos">${f(p.gave)}</b></span>` : ''}${p.closed ? `<span>Jami: <b>${f(p.total)}</b> — to'liq yopilgan</span>` : ''}</div>
+      <div class="bar ${p.took ? 'o' : ''}"><i style="width:${Math.max(2, p.total ? (p.paid / p.total) * 100 : 0)}%"></i></div></div>`;
+  }).join('') || '<div class="glass empty">Bu yerda qarz yo\'q 🎉</div>'}</div>`;
 }
 
-// ================= Hisobot =================
-const PALETTE = ['var(--green)', 'var(--orange)', '#fbbf24', 'var(--green2)', '#a3e635', '#fb7185', '#38bdf8', '#c084fc', 'var(--soft)'];
-async function renderReport() {
-  const r = await api('/report?period=' + state.period);
-  let acc = 0;
-  const top = r.byCat.slice(0, 8);
-  const rest = r.byCat.slice(8).reduce((s, c) => s + c.total, 0);
-  if (rest) top.push({ name: 'Boshqalar', icon: '…', total: rest, pct: Math.round((rest / r.expense) * 100) });
-  const stops = top.map((c, i) => { const a = acc; acc += (c.total / (r.expense || 1)) * 100; return `${PALETTE[i % PALETTE.length]} ${a}% ${acc}%`; }).join(',');
-  const max = Math.max(1, ...r.series.map((s) => s.value), r.limitLine || 0);
-  const ch = (v, goodDown) => v == null ? '' : `<div class="tr" style="color:${(goodDown ? v <= 0 : v >= 0) ? 'var(--green)' : 'var(--orange)'}">${v >= 0 ? '▲' : '▼'} ${Math.abs(v)}% oldingi davrga</div>`;
-  const big = (n) => n >= 1e6 ? (Math.round(n / 1e5) / 10) + ' mln' : fmt(n);
-  $('#s-rep').innerHTML = `
-    <div class="title">Hisobot</div>
-    <div class="chips" style="margin-bottom:14px">
-      ${[['day', 'Bugun'], ['week', 'Hafta'], ['month', 'Oy'], ['year', 'Yil']].map(([v, t]) => `<button class="chip ${state.period === v ? 'on' : ''}" data-act="period" data-v="${v}">${t}</button>`).join('')}
-    </div>
-    <div class="two">
-      <div class="glass kv"><small>Kirim</small><b class="num" style="color:var(--green)">${fmt(r.income)}</b>${ch(r.incomeChange, false)}</div>
-      <div class="glass kv"><small>Chiqim</small><b class="num" style="color:var(--orange)">${fmt(r.expense)}</b>${ch(r.expenseChange, true)}</div>
-    </div>
-    <div class="sec">
-      <div class="sec-h"><h3>Pul nimaga ketdi</h3></div>
-      ${r.expense ? `<div class="glass donutwrap">
-        <div class="donut" style="background:conic-gradient(${stops})"><div class="dc"><div><b class="num">${big(r.expense)}</b>chiqim</div></div></div>
-        <div class="legend">${top.map((c, i) => `<div class="lg"><i style="background:${PALETTE[i % PALETTE.length]}"></i>${esc(c.icon || '')} ${esc(c.name || 'Boshqa')}<span>${c.pct}%</span></div>`).join('')}</div>
-      </div>` : `<div class="glass empty"><div class="e">📊</div>Bu davrda chiqim yo'q</div>`}
-    </div>
-    <div class="sec">
-      <div class="sec-h"><h3>${state.period === 'year' ? 'Oylar' : state.period === 'month' ? 'Kunlar' : 'Oxirgi 7 kun'}</h3>${r.limitLine ? `<a>O'rtacha limit ${big(r.limitLine)}</a>` : ''}</div>
-      <div class="glass bars">
-        <div class="bc ${r.series.length > 12 ? 'many' : ''}">
-          ${r.limitLine ? `<div class="limit" style="bottom:calc(${(r.limitLine / max) * 100}% * .82 + 18px)"><span>limit</span></div>` : ''}
-          ${r.series.map((s) => `<div class="b"><i class="${r.limitLine && s.value > r.limitLine ? 'over' : ''} ${s.future ? 'fut' : ''}" style="height:${(s.value / max) * 82}%"></i><small>${s.label}</small></div>`).join('')}
-        </div>
-      </div>
-    </div>
-    ${r.byCat.length ? `<div class="sec"><div class="glass list">${r.byCat.map((c) => `<div class="row"><div class="ri">${esc(c.icon || '🏷')}</div><div class="rt"><b>${esc(c.name || 'Boshqa')}</b><small>${c.pct}%</small></div><div class="amt num">${fmt(c.total)}</div></div>`).join('')}</div></div>` : ''}
-    <div class="sec"><button class="btn ghost wide" data-act="export">📊 Excel faylni botga yuborish</button></div>`;
+async function personSheet(key) {
+  let p;
+  try { p = await api('/debts/people/' + encodeURIComponent(key)); } catch (e) { if (e.status === 404) { closeSheet(); return; } return toast(e.message, true); }
+  if (!p?.items?.length) { closeSheet(); return; }
+  state.person = p;
+  openSheet(`<h3>${esc(p.name)} <small>${p.items.length} ta qarz</small></h3>
+  <div class="two">${p.took ? `<div class="glass sum"><span class="lbl">Men qarzdorman</span><b class="num neg">${f(p.took)}</b></div>` : ''}${p.gave ? `<div class="glass sum"><span class="lbl">U menga qarzdor</span><b class="num pos">${f(p.gave)}</b></div>` : ''}${p.closed ? `<div class="glass sum" style="grid-column:span 2"><span class="lbl">Holat</span><b class="pos">Hammasi yopilgan ✓</b></div>` : ''}</div>
+  <div class="h3" style="margin-top:18px">Tarix</div>
+  ${p.items.map((d) => {
+    const left = d.remaining, took = d.direction === 'took';
+    return `<div class="dcard">
+    <div class="top"><div><div class="reason">${took ? '↙ Oldim' : '↗ Berdim'} · ${f(d.amount)}</div><div class="sub">📝 ${esc(d.reason || 'Sabab yozilmagan')}</div><div class="sub">📅 ${hd(d.created_at)}${d.due_date ? ` · muddat ${hd(d.due_date)}` : ''}</div></div>
+    ${left ? `<span class="pill ${took ? 'o' : ''}">Qoldi ${f(left)}</span>` : '<span class="pill gr">Yopilgan</span>'}</div>
+    ${(d.pays || []).map((x) => `<div class="pay"><span>${took ? 'Qaytardim' : 'Qaytdi'} · ${hd(x.created_at)}</span><span style="display:flex;gap:8px;align-items:center"><b class="pos">${f(x.amount)}</b><button class="ic-btn" style="width:26px;height:26px" data-act="paydel:${d.id}:${x.id}">✕</button></span></div>`).join('')}
+    <div class="btns mt" style="grid-template-columns:${left ? '2fr 1fr 1fr' : '1fr 1fr'}">${left ? `<button class="btn ${took ? 'o' : 'g'} sm" data-act="debtpay:${d.id}">${took ? 'Qaytardim' : 'Pul qaytdi'}</button>` : ''}<button class="btn gh sm" data-act="debtedit:${d.id}">✏️</button><button class="btn rd sm" data-act="debtdel:${d.id}">🗑</button></div>
+  </div>`;
+  }).join('')}
+  <button class="btn g wide mt" id="pNew">+ ${esc(p.name)} bilan yangi qarz</button>`, () => {
+    $('#pNew').onclick = () => entry('debt', null, { name: p.name });
+  });
 }
+const debtOf = (id) => state.person?.items.find((d) => d.id === Number(id));
 
-// ================= Reja =================
-async function renderPlan() {
-  const d = await api('/plan');
-  $('#s-plan').innerHTML = `
-    <div class="title">Reja</div>
-    <div class="sec-h"><h3>Oylik budjet</h3><a data-act="budget-add">+ Limit</a></div>
-    <div class="glass bud">
-      ${d.budgets.length ? d.budgets.map((b) => `<div class="bu" data-act="budget-edit" data-id="${b.category_id}">
-        <div class="bu-h"><span>${esc(b.icon)} ${esc(b.name)}</span><small class="num">${fmt(b.spent)} / ${fmt(b.monthly_limit)}</small></div>
-        <div class="bar ${b.pct >= 80 ? '' : 'g'}"><i style="width:${Math.max(2, Math.min(100, b.pct))}%"></i></div>
-        ${b.pct >= 100 ? `<div class="warn">🚨 Limit oshdi (${b.pct}%)</div>` : b.pct >= 80 ? `<div class="warn">⚠ ${b.pct}% ishlatildi</div>` : ''}
-      </div>`).join('') : `<div class="empty">Kategoriyalarga oylik limit qo'ying — 80% dan oshsa ogohlantiraman.</div>`}
-    </div>
-
-    <div class="sec">
-      <div class="sec-h"><h3>Takroriy to'lovlar</h3><a data-act="rec-add">+ Qo'shish</a></div>
-      <div class="glass list">
-        ${d.recurring.length ? d.recurring.map((r) => `<div class="row">
-          <div class="ri">${esc(r.icon)}</div>
-          <div class="rt"><b>${esc(r.name)} · ${fmt(r.amount)}</b><small>Har oy · ${r.due_day}-sana${!r.paid && r.days < 0 ? ' · ⚠ kechikdi' : ''}</small></div>
-          ${r.paid ? `<button class="paybtn done">✓ To'landi</button>` : `<button class="paybtn" data-act="rec-pay" data-id="${r.id}">To'landi</button>`}
-          <button class="x" data-act="rec-del" data-id="${r.id}">✕</button>
-        </div>`).join('') : `<div class="empty">Internet, telefon, obunalar... To'lov kunida eslataman.</div>`}
-      </div>
-    </div>
-
-    <div class="sec">
-      <div class="sec-h"><h3>Freelance loyihalar</h3><a data-act="proj-add">+ Loyiha</a></div>
-      ${d.projects.length ? d.projects.map((p) => {
-        const pct = p.price ? Math.round((p.paid / p.price) * 100) : 0;
-        const tag = p.status === 'done' ? '<span class="tag g">To\'langan ✓</span>' : p.days != null && p.days < 0 ? `<span class="tag r">To'lov ${-p.days} kun kechikdi</span>` : p.days != null ? `<span class="tag o">${hDate(p.due_date)}</span>` : '<span class="tag g">Jarayonda</span>';
-        return `<div class="glass debt ${p.status === 'done' ? 'closed' : ''}">
-          <div class="dt"><div class="ri">💻</div><div class="rt"><b>${esc(p.name)}</b><small>${p.client ? esc(p.client) + ' · ' : ''}Narx ${fmt(p.price)}</small></div>${tag}</div>
-          <div class="dm"><span>To'langan: <b class="num">${fmt(p.paid)}</b></span><span>Qoldi: <b class="num">${fmt(p.remaining)}</b></span></div>
-          <div class="bar g"><i style="width:${Math.max(2, Math.min(100, pct))}%"></i></div>
-          <div class="dbtns">
-            ${p.status !== 'done' ? `<button class="btn g" data-act="proj-pay" data-id="${p.id}" data-rem="${p.remaining}">To'lov keldi</button>` : ''}
-            <button class="btn ghost" data-act="proj-del" data-id="${p.id}">O'chirish</button>
-          </div>
-        </div>`;
-      }).join('') : `<div class="glass empty"><div class="e">💻</div>Loyiha qo'shing: narx, oldindan to'lov, qolgan qism.</div>`}
-    </div>
-    <div class="glass fx" data-act="rate">💱 CBU kursi: <b>1$ = ${fmt(d.rate)} so'm</b>${d.rate_date ? ' · ' + esc(d.rate_date) : ''} · yangilash</div>`;
-}
-
-// ================= Pastki oyna (sheet) =================
-function openSheet(html, mount) {
-  $('#sheetBody').innerHTML = html;
-  $('#sheet').classList.add('on'); $('#scrim').classList.add('on');
-  mount?.($('#sheet'));
-}
-function closeSheet() { $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on'); }
-$('#scrim').onclick = closeSheet;
-tg?.BackButton?.onClick?.(closeSheet);
-
-function chipsGroup(name, options, value, scroll = false) {
-  return `<div class="chips ${scroll ? 'scroll' : ''}" data-name="${name}">${options.map((o) => `<button type="button" class="chip ${String(o.v) === String(value) ? 'on' : ''}" data-v="${esc(o.v)}">${esc(o.t)}</button>`).join('')}</div>`;
-}
-function bindChips(root, onChange) {
-  $$('.chips[data-name]', root).forEach((g) => g.addEventListener('click', (e) => {
-    const b = e.target.closest('.chip'); if (!b) return;
-    haptic(); $$('.chip', g).forEach((x) => x.classList.remove('on')); b.classList.add('on');
-    onChange?.(g.dataset.name, b.dataset.v);
-  }));
-}
-const chipVal = (root, name) => $(`.chips[data-name="${name}"] .chip.on`, root)?.dataset.v ?? '';
-const walletOpts = () => wallets().map((w) => ({ v: w.id, t: `${w.icon} ${w.name}` }));
-
-function fieldHtml(f) {
-  if (f.type === 'chips') return `<div class="field"><label>${f.label}</label>${chipsGroup(f.name, f.options, f.value, f.scroll)}</div>`;
-  if (f.type === 'select') return `<div class="field"><label>${f.label}</label><select name="${f.name}">${f.options.map((o) => `<option value="${esc(o.v)}" ${String(o.v) === String(f.value) ? 'selected' : ''}>${esc(o.t)}</option>`).join('')}</select></div>`;
-  return `<div class="field"><label>${f.label}</label><input name="${f.name}" type="${f.type || 'text'}" ${f.inputmode ? `inputmode="${f.inputmode}"` : ''} placeholder="${esc(f.placeholder || '')}" value="${esc(f.value ?? '')}" autocomplete="off"></div>`;
-}
-
-// Umumiy forma
-function formSheet(title, fields, onSubmit, { submit = 'Saqlash', note = '' } = {}) {
-  openSheet(`<h3>${title}</h3>${note ? `<div class="sub-note">${note}</div>` : ''}<form id="gf">${fields.map(fieldHtml).join('')}<button class="btn g wide" type="submit">${submit}</button></form>`, (sh) => {
-    bindChips(sh);
-    $('#gf').onsubmit = async (e) => {
-      e.preventDefault();
-      const btn = $('button[type=submit]', e.target); btn.disabled = true;
-      const data = Object.fromEntries(new FormData(e.target));
-      $$('.chips[data-name]', sh).forEach((g) => { data[g.dataset.name] = chipVal(sh, g.dataset.name); });
-      try { const msg = await onSubmit(data); closeSheet(); toast(msg || 'Saqlandi ✓'); haptic('medium'); refresh(); }
-      catch (err) { toast(err.message, true); btn.disabled = false; }
+function debtEdit(id) {
+  const d = debtOf(id); if (!d) return;
+  const key = state.person.key;
+  openSheet(`<h3>Qarzni tahrirlash</h3>
+  <div class="field"><label>Kim</label><input class="in" id="pn" value="${esc(state.person.name)}" autocomplete="off"></div>
+  <div class="field"><label>Summa</label><input class="in" id="am" value="${d.amount}" inputmode="decimal"></div>
+  <div class="field"><label>Sabab</label><input class="in" id="rs" value="${esc(d.reason || '')}"></div>
+  <div class="field"><label>Muddat</label><input class="in" type="date" id="du" value="${esc(d.due_date || '')}"></div>
+  <button class="btn g wide" id="sv">Saqlash</button>`, () => {
+    $('#sv').onclick = () => {
+      const amount = somOf($('#am').value);
+      if (!amount) return toast('Summani yozing', true);
+      const person = $('#pn').value.trim() || state.person.name;
+      saveDirect($('#sv'), async () => {
+        await api('/debts/' + d.id, { method: 'PUT', body: { person, amount, reason: $('#rs').value.trim(), due_date: $('#du').value || null } });
+      }, () => personSheet(normKey(person) || key));
     };
   });
 }
 
+function debtPay(id) {
+  const d = debtOf(id); if (!d) return;
+  const left = d.remaining, name = state.person.name, key = state.person.key, took = d.direction === 'took';
+  const form = (val = left) => openSheet(`<h3>${took ? 'Qarzni qaytarish' : 'Qarz qaytdi'}</h3>
+  <div class="note">${esc(name)} · ${esc(d.reason || '—')} · qoldi <b>${f(left)}</b></div>
+  <div class="field"><label>Summa</label><input class="in" id="am" value="${esc(val)}" inputmode="decimal"></div>
+  <div class="sugg" style="margin:-6px 0 14px"><button data-p="${left}">Hammasi</button><button data-p="${Math.round(left / 2)}">Yarmi</button></div>
+  <button class="btn g wide" id="go">Davom etish →</button>`, () => {
+    $$('.sugg button').forEach((b) => b.onclick = () => { haptic(); $('#am').value = b.dataset.p; });
+    $('#go').onclick = () => {
+      const typed = $('#am').value;
+      const a = somOf(typed); if (!a) return toast('Summani yozing', true);
+      const amt = Math.min(a, left);
+      confirmSheet({
+        icon: '🤝', amt: f(amt), amtCls: took ? 'neg' : 'pos',
+        lines: [['Kim', esc(name)], ['Qarz', esc(d.reason || '—')], ['Keyin qoladi', f(left - amt)]],
+        back: () => form(typed),
+        onOk: async () => { await api(`/debts/${d.id}/pay`, { method: 'POST', body: { amount: amt } }); return left - amt ? 'Yozildi ✓' : 'Qarz yopildi 🎉'; },
+        after: () => personSheet(key),
+      });
+    };
+  });
+  form();
+}
+
+// ================= Hisobot =================
+const PAL = ['var(--g)', 'var(--o)', '#fbbf24', 'var(--g2)', '#a3e635', '#fb7185', '#38bdf8', 'var(--soft)'];
+async function renderRep() {
+  const [r, months] = await Promise.all([api('/report?period=' + state.per), api('/months')]);
+  const E = r.expense || 0, I = r.income || 0;
+  let acc = 0;
+  const arr = r.byCat || [];
+  const stops = arr.map((x, i) => { const a = acc; acc += (x.total / (E || 1)) * 100; return `${PAL[i % 8]} ${a}% ${acc}%`; }).join(',');
+  $('#s-rep').innerHTML = `
+  <div class="title">Hisobot</div>
+  <div class="chips">${[['day', 'Bugun'], ['week', 'Hafta'], ['month', 'Bu oy']].map(([v, t]) => `<button class="chip ${state.per === v ? 'on' : ''}" data-act="per:${v}">${t}</button>`).join('')}</div>
+  <div class="two mt"><div class="glass sum"><span class="lbl">Kirim</span><b class="num pos">${f(I)}</b></div><div class="glass sum"><span class="lbl">Chiqim</span><b class="num neg">${f(E)}</b></div></div>
+  <div class="h3">Pul nimaga ketdi</div>
+  ${E ? `<div class="glass donutwrap"><div class="donut" style="background:conic-gradient(${stops})"><div class="dc"><div><b class="num">${E >= 1e6 ? (Math.round(E / 1e5) / 10) + ' mln' : f(E)}</b>chiqim</div></div></div>
+  <div class="legend">${arr.slice(0, 6).map((x, i) => `<div class="lg"><i style="background:${PAL[i % 8]}"></i>${esc(x.icon || '🏷')} ${esc(x.name || 'Boshqa')}<span>${x.pct}%</span></div>`).join('')}</div></div>` : '<div class="glass empty">Chiqim yo\'q</div>'}
+  <div class="h3">Oylar arxivi</div>
+  ${months.map((m) => {
+    const pill = m.current ? '<span class="pill o">Joriy oy</span>' : m.result >= 0 ? `<span class="pill">+${f(m.result)} ortdi</span>` : `<span class="pill r">−${f(-m.result)}</span>`;
+    return `<div class="glass mcard" data-act="month:${esc(m.ym)}"><div class="mh"><b>${esc(m.label || monthName(m.ym))}</b>${pill}</div>
+    <div class="mgrid"><div>Oylik<b>${m.estimated ? '~' : ''}${f(m.salary)}</b></div><div>Sarflandi<b class="neg">${f((m.spent || 0) + (m.mand || 0))}</b></div><div>Maqsadga<b>${f(m.goal)}</b></div></div></div>`;
+  }).join('') || '<div class="glass empty">Hali oylar yo\'q</div>'}`;
+}
+async function monthSheet(k) {
+  let a;
+  try { a = await api('/months/' + encodeURIComponent(k)); } catch (e) { return toast(e.message, true); }
+  const left = a.result ?? (a.salary + a.extra - a.goal - a.mand - a.spent);
+  openSheet(`<h3>${esc(a.label || monthName(k))}</h3>
+  <div class="confirm" style="text-align:left">
+    <div class="cl"><span>💼 Oylik${a.estimated ? ' (taxminiy)' : ''}</span><b>${f(a.salary)}</b></div>
+    <div class="cl"><span>➕ Qo'shimcha kirim</span><b class="pos">${f(a.extra)}</b></div>
+    <div class="cl"><span>🎯 Maqsadga</span><b>−${f(a.goal)}</b></div>
+    <div class="cl"><span>🔁 Majburiy to'lovlar</span><b class="neg">−${f(a.mand)}</b></div>
+    <div class="cl"><span>🛒 Kundalik sarf</span><b class="neg">−${f(a.spent)}</b></div>
+    <div class="cl"><span><b style="color:var(--text)">Natija</b></span><b class="${left >= 0 ? 'pos' : 'red'}">${left >= 0 ? '+' : '−'}${f(Math.abs(left))}</b></div>
+  </div>
+  ${a.top?.length ? `<div class="h3">Eng ko'p xarajat</div><div class="glass list">${a.top.map((x) => `<div class="row" style="cursor:default"><div class="rt"><b>${esc(x.icon || '🏷')} ${esc(x.name || 'Boshqa')}</b></div><div class="amt">${f(x.total)}</div></div>`).join('')}</div>` : ''}`);
+}
+
+// ================= Reja =================
+async function loadGoal() { state.goal = await api('/goal'); return state.goal; }
+async function renderPlan() {
+  const [gd, sal, rec] = await Promise.all([loadGoal(), api('/salaries'), api('/recurring')]);
+  state.rec = rec;
+  const g = gd.goal;
+  const goalHtml = g ? `<div class="glass goal">
+    <div class="g-top"><div class="g-ic">${esc(g.icon || '🎯')}</div><div style="flex:1;min-width:0"><span class="lbl">Maqsad</span><b>${esc(g.name)}</b></div><button class="ic-btn" data-act="goaledit">✏️</button></div>
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin:16px 0 8px"><b class="num" style="font-size:26px">${f(g.balance)}</b><span class="lbl">${f(g.target)} dan · ${Math.round(g.pct || 0)}%</span></div>
+    <div class="bar o"><i style="width:${Math.max(2, Math.min(100, g.pct || 0))}%"></i></div>
+    <div class="lbl mt">Bu oy o'tkazildi: <b style="color:var(--text)">${f(g.monthIn)}</b>${g.eta ? ` · shu tempda ~${esc(g.eta)} oyda` : ''}</div>
+    <div class="btns mt2"><button class="btn o" data-act="entry:goal:in">+ O'tkazish</button><button class="btn gh" data-act="entry:goal:out">− Ishlatish</button></div>
+  </div>
+  <div class="h3">Maqsad tarixi</div>
+  <div class="glass list">${gd.moves.length ? gd.moves.map((m) => `<div class="row" data-act="moveedit:${m.id}"><div class="ri">${m.dir === 'in' ? '🏦' : '🛍'}</div><div class="rt"><b>${m.dir === 'in' ? "O'tkazildi" : 'Ishlatildi'}</b><small>${esc(m.note || '')}${m.note ? ' · ' : ''}${hd(m.date)}</small></div><div class="amt ${m.dir === 'in' ? 'pos' : 'neg'}">${m.dir === 'in' ? '+' : '−'}${f(m.amount)}</div></div>`).join('') : '<div class="empty">Hali o\'tkazma yo\'q</div>'}</div>`
+    : `<div class="glass goal"><div class="g-top"><div class="g-ic">🎯</div><div style="flex:1"><span class="lbl">Maqsad</span><b>Maqsad qo'ying</b></div></div>
+    <div class="note mt">Masalan, kompyuter yoki safar uchun pul yig'ing. Oylikdan o'tkazilgan summa kunlik limitdan ayiriladi.</div>
+    <button class="btn o wide" data-act="goaledit">🎯 Maqsad qo'yish</button></div>`;
+  $('#s-plan').innerHTML = `
+  <div class="title">Reja</div>
+  ${goalHtml}
+  <div class="h3">Oyliklar <a data-act="salary">+ Kiritish</a></div>
+  <div class="glass list">
+    ${!sal.currentEntered ? `<div class="row" data-act="salary"><div class="ri">⏳</div><div class="rt"><b>${esc(sal.currentLabel)}</b><small>Kiritilmagan · limit taxminiy</small></div><span class="pill o">Kiritish</span></div>` : ''}
+    ${sal.items.map((s) => `<div class="row" data-act="saledit:${esc(s.month)}"><div class="ri">💼</div><div class="rt"><b>${esc(s.label || monthName(s.month))}</b><small>${esc(s.note || 'Tahrirlash uchun bosing')}</small></div><div class="amt num">${f(s.amount)}</div></div>`).join('')}
+    ${!sal.items.length && sal.currentEntered ? '<div class="empty">Oyliklar yo\'q</div>' : ''}
+  </div>
+  <div class="h3">Takroriy to'lovlar <a data-act="recadd">+ Qo'shish</a></div>
+  <div class="glass list">${rec.length ? rec.map((r) => `<div class="row" data-act="recedit:${r.id}"><div class="ri">${esc(r.icon || r.cat_icon || '🔁')}</div><div class="rt"><b>${esc(r.name)} · ${f(r.amount)}</b><small>Har oy · ${r.day}-sana</small></div>${r.paid ? '<span class="pill">✓ To\'landi</span>' : `<button class="btn g sm" style="padding:8px 11px" data-act="recpay:${r.id}">To'landi</button>`}</div>`).join('') : '<div class="empty">Internet, ijara, obunalar... To\'lov kunini eslataman.</div>'}</div>
+  <div class="h3">Kategoriyalar <a data-act="catadd">+ Yangi</a></div>
+  <div class="glass pad"><div class="chips">${cats().map((k) => `<button class="chip" data-act="catedit:${k.id}">${esc(k.icon)} ${esc(k.name)}${k.kind === 'income' ? ' <span class="pos">↑</span>' : ''}</button>`).join('')}</div></div>`;
+}
+
 // ================= Yangi yozuv =================
-const TYPES = [['expense', 'Chiqim'], ['income', 'Kirim'], ['debt', 'Qarz'], ['xazna', 'Xazna']];
-function entrySheet(type = 'expense', dir) {
-  openSheet(`<div class="sh-h"><h3>Yangi yozuv</h3><button type="button" class="mic" id="micBtn" aria-label="Ovoz bilan yozish" title="Bosib turing va gapiring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div>
-    <div class="mic-hint" id="micHint">🎙 Bosib turing va gapiring: <b>"tushlikka o'ttiz ming"</b></div>
-    <div class="glass seg" id="tseg">${TYPES.map(([v, t]) => `<button type="button" data-t="${v}" class="${v === type ? 'on' : ''}">${t}</button>`).join('')}</div>
-    <div id="ebody"></div>`, () => {
-    $$('#tseg button').forEach((b) => b.onclick = () => { haptic(); $$('#tseg button').forEach((x) => x.classList.toggle('on', x === b)); entryBody(b.dataset.t); });
-    entryBody(type, dir);
-    bindMic($('#micBtn'));
+const TABS = [['expense', 'Chiqim'], ['income', 'Kirim'], ['debt', 'Qarz'], ['goal', 'Maqsad']];
+function entry(type = 'expense', arg, pre = {}) {
+  openSheet(`<h3>Yangi yozuv</h3><div class="seg" id="eseg">${TABS.map(([v, t]) => `<button class="${v === type ? 'on' : ''}" data-t="${v}">${t}</button>`).join('')}</div><div id="eb" class="mt"></div>`, () => {
+    $$('#eseg button').forEach((b) => b.onclick = () => { haptic(); $$('#eseg button').forEach((x) => x.classList.toggle('on', x === b)); body(b.dataset.t); });
+    body(type, arg, pre);
+  });
+}
+function body(t, arg, pre = {}) {
+  stopMic?.();
+  if (t === 'expense' || t === 'income') return bodyTx(t, pre);
+  if (t === 'debt') return bodyDebt(arg, pre);
+  return bodyGoal(arg, pre);
+}
+
+function bodyTx(t, pre) {
+  const eb = $('#eb');
+  let selCat = pre.cat || null, manual = !!pre.manual, last = null, timer, seq = 0;
+  eb.innerHTML = `<div class="field"><div class="inrow"><input class="in" id="q" placeholder="${t === 'expense' ? '25k taksi' : '400000 freelance'}" autocomplete="off" value="${esc(pre.text || '')}"><button type="button" class="mic" id="mic" aria-label="Ovoz bilan yozish">🎙</button></div><div class="parse" id="pv">Summa va izoh yozing yoki 🎙 bosib gapiring</div></div>
+    <div class="field"><label>Kategoriya</label>${selBtn('catSel', '🏷', 'Avtomatik aniqlanadi')}</div>
+    <div class="field"><label>Sana</label><input class="in" type="date" id="dt" value="${esc(pre.date || today())}"></div>
+    <button class="btn g wide" id="go">Davom etish →</button>`;
+  const catOf = () => catById(selCat) || fallbackCat(t);
+  const paint = () => {
+    const k = catOf();
+    if (selCat || last) setSel('catSel', k.icon, k.name);
+    if (!last) { $('#pv').textContent = 'Summa va izoh yozing yoki 🎙 bosib gapiring'; return; }
+    const neg = t === 'expense';
+    $('#pv').innerHTML = `${neg ? 'Chiqim' : 'Kirim'}: <b class="${neg ? 'neg' : 'pos'}">${neg ? '−' : '+'}${money(last.amount, last.currency)}${last.currency === 'USD' ? '' : " so'm"}</b> · ${esc(k.icon)} ${esc(k.name)}`;
+  };
+  const doParse = async () => {
+    const v = $('#q').value.trim(), my = ++seq;
+    if (!v) { last = null; paint(); return null; }
+    try {
+      const r = await api('/parse', { method: 'POST', body: { text: v, type: t } });
+      if (my !== seq) return last;
+      last = r.ok ? r : null;
+      if (last && !manual && last.category_id && catById(last.category_id)?.kind === t) selCat = last.category_id;
+      paint();
+      return last;
+    } catch { return null; }
+  };
+  $('#q').oninput = () => { clearTimeout(timer); timer = setTimeout(doParse, 250); };
+  $('#q').onkeydown = (e) => { if (e.key === 'Enter') $('#go').click(); };
+  if (pre.text) doParse(); else paint();
+  if (selCat) { const k = catById(selCat); if (k) setSel('catSel', k.icon, k.name); }
+  if (!pre.text) setTimeout(() => $('#q')?.focus(), 350);
+  $('#catSel').onclick = async () => {
+    const v = await pick('Kategoriya', catOpts(t), selCat);
+    if (v) { selCat = Number(v); manual = true; const k = catById(selCat); setSel('catSel', k.icon, k.name); paint(); }
+  };
+  bindMic($('#mic'));
+  $('#go').onclick = async () => {
+    clearTimeout(timer);
+    const text = $('#q').value;
+    const p = await doParse();
+    if (!p) return toast('Summani yozing', true);
+    const k = catOf(), d = $('#dt').value || today();
+    const neg = t === 'expense';
+    confirmSheet({
+      icon: esc(k.icon), amt: (neg ? '−' : '+') + money(p.amount, p.currency), amtCls: neg ? 'neg' : 'pos',
+      lines: [['Turi', neg ? 'Chiqim' : 'Kirim'], ['Kategoriya', `${esc(k.icon)} ${esc(k.name)}`], ['Izoh', esc(p.note || '—')], ['Sana', d === today() ? 'Bugun' : hd(d)]],
+      back: () => entry(t, null, { text, cat: selCat, manual, date: d }),
+      onOk: async () => {
+        await api('/tx', { method: 'POST', body: { type: t, amount: p.amount, currency: p.currency, category_id: k.id, note: p.note || '', date: d } });
+        return neg ? 'Chiqim yozildi ✓' : 'Kirim yozildi ✓';
+      },
+    });
+  };
+}
+
+async function bodyDebt(arg, pre) {
+  const eb = $('#eb');
+  if (!state.names.length) { try { state.names = (await api('/debts/people')).names || []; } catch {} }
+  const names = state.names;
+  let dir = pre.dir || 'took';
+  eb.innerHTML = `<div class="field"><label>Turi</label><div class="seg" id="dseg"><button class="${dir === 'took' ? 'on' : ''}" data-d="took">↙ Qarz oldim</button><button class="${dir === 'gave' ? 'on' : ''}" data-d="gave">↗ Qarz berdim</button></div></div>
+    <div class="field"><label>Kim</label><input class="in" id="pn" placeholder="Ism" value="${esc(pre.name || arg || '')}" autocomplete="off"><div class="sugg" id="sg"></div></div>
+    <div class="field"><label>Summa</label><input class="in" id="am" placeholder="500000 yoki 500k" inputmode="decimal" value="${esc(pre.amount || '')}"></div>
+    <div class="field"><label>Nimaga? (sabab)</label><input class="in" id="rs" placeholder="Telefon ta'miri" value="${esc(pre.reason || '')}"></div>
+    <div class="field"><label>Qaytarish muddati</label><input class="in" type="date" id="du" value="${esc(pre.due || '')}"></div>
+    <button class="btn g wide" id="go">Davom etish →</button>`;
+  $$('#dseg button').forEach((b) => b.onclick = () => { haptic(); dir = b.dataset.d; $$('#dseg button').forEach((x) => x.classList.toggle('on', x === b)); });
+  const sg = () => {
+    const v = normKey($('#pn').value);
+    $('#sg').innerHTML = names.filter((n) => !v || normKey(n).startsWith(v)).filter((n) => normKey(n) !== v).slice(0, 8).map((n) => `<button type="button" data-n="${esc(n)}">👤 ${esc(n)}</button>`).join('');
+    $$('#sg button').forEach((b) => b.onclick = () => { haptic(); $('#pn').value = b.dataset.n; sg(); });
+  };
+  $('#pn').oninput = sg; sg();
+  $('#go').onclick = () => {
+    let name = $('#pn').value.trim();
+    const typedAmt = $('#am').value;
+    const amt = somOf(typedAmt);
+    if (!name) return toast('Ismni yozing', true);
+    if (!amt) return toast('Summani yozing', true);
+    const ex = names.find((n) => normKey(n) === normKey(name));
+    if (ex) name = ex;
+    const reason = $('#rs').value.trim(), due = $('#du').value;
+    confirmSheet({
+      icon: '🤝', amt: f(amt), amtCls: dir === 'took' ? 'neg' : 'pos',
+      lines: [['Turi', dir === 'took' ? '↙ Qarz oldim' : '↗ Qarz berdim'], ['Kim', esc(name) + (ex ? ' <span class="pill" style="padding:3px 7px">mavjud</span>' : '')], ['Sabab', esc(reason || '—')], ['Muddat', due ? hd(due) : '—']],
+      back: () => entry('debt', null, { dir, name, amount: typedAmt, reason, due }),
+      onOk: async () => {
+        const r = await api('/debts', { method: 'POST', body: { person: name, direction: dir, amount: amt, reason, due_date: due || null } });
+        state.names = [];
+        return r.existed ? `${name}ga qo'shildi ✓` : 'Qarz yozildi ✓';
+      },
+    });
+  };
+}
+
+async function bodyGoal(arg, pre) {
+  const eb = $('#eb');
+  let gd = state.goal;
+  if (!gd) { try { gd = await loadGoal(); } catch (e) { eb.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; } }
+  const g = gd.goal;
+  if (!g) {
+    eb.innerHTML = `<div class="glass empty"><div class="e">🎯</div>Avval maqsad qo'ying</div><button class="btn o wide mt" id="gnew">🎯 Maqsad qo'yish</button>`;
+    $('#gnew').onclick = () => goalEdit();
+    return;
+  }
+  let dir = arg || pre.dir || 'in';
+  const sugg = (gd.suggestions || []).slice(0, 3);
+  eb.innerHTML = `<div class="field"><label>Amal</label><div class="seg" id="gseg"><button class="${dir === 'in' ? 'on' : ''}" data-d="in">🏦 O'tkazish</button><button class="${dir === 'out' ? 'on' : ''}" data-d="out">🛍 Ishlatish</button></div></div>
+    <div class="note" id="gn"></div>
+    <div class="field"><label>Summa</label><input class="in" id="am" placeholder="500000" inputmode="decimal" value="${esc(pre.amount || '')}">${sugg.length ? `<div class="sugg" id="gs">${sugg.map((s) => `<button type="button" data-p="${s}">${f(s)}</button>`).join('')}</div>` : ''}</div>
+    <div class="field"><label>Izoh</label><input class="in" id="nt" placeholder="${esc((state.meta?.monthName || 'Dekabr') + ' oyligidan')}" value="${esc(pre.note || '')}"></div>
+    <button class="btn o wide" id="go">Davom etish →</button>`;
+  const gn = () => { $('#gn').textContent = dir === 'in' ? "O'tkazilgan summa shu oyning kunlik limitidan ayiriladi." : "Maqsaddan ishlatilgan pul maqsad summasidan ayiriladi, kunlik limitga ta'sir qilmaydi."; $('#gs') && ($('#gs').style.display = dir === 'in' ? '' : 'none'); };
+  gn();
+  $$('#gseg button').forEach((b) => b.onclick = () => { haptic(); dir = b.dataset.d; $$('#gseg button').forEach((x) => x.classList.toggle('on', x === b)); gn(); });
+  $$('#gs button').forEach((b) => b.onclick = () => { haptic(); $('#am').value = b.dataset.p; });
+  $('#go').onclick = () => {
+    const typed = $('#am').value;
+    const amt = somOf(typed);
+    if (!amt) return toast('Summani yozing', true);
+    if (dir === 'out' && amt > g.balance) return toast("Maqsadda buncha pul yo'q", true);
+    const note = $('#nt').value.trim();
+    confirmSheet({
+      icon: dir === 'in' ? '🏦' : '🛍', amt: (dir === 'in' ? '+' : '−') + f(amt), amtCls: dir === 'in' ? 'pos' : 'neg',
+      lines: [['Maqsad', `${esc(g.icon || '🎯')} ${esc(g.name)}`], ['Amal', dir === 'in' ? "O'tkazish" : 'Ishlatish'], ['Keyin maqsadda', f(g.balance + (dir === 'in' ? amt : -amt))], ['Izoh', esc(note || '—')]],
+      back: () => entry('goal', dir, { amount: typed, note }),
+      onOk: async () => {
+        await api('/goal/moves', { method: 'POST', body: { dir, amount: amt, note, date: today() } });
+        state.goal = null;
+        return 'Maqsad yangilandi ✓';
+      },
+    });
+  };
+}
+
+// ================= Tahrirlash oynalari =================
+async function txEdit(id) {
+  let t;
+  try { t = await api('/tx/' + id); } catch (e) { return toast(e.message, true); }
+  let k = catById(t.category_id) || fallbackCat(t.type);
+  openSheet(`<h3>Yozuvni tahrirlash</h3>
+  <div class="field"><label>Summa</label><input class="in" id="am" value="${t.currency === 'USD' ? esc(t.amount + '$') : esc(t.amount)}" inputmode="decimal"></div>
+  <div class="field"><label>Kategoriya</label>${selBtn('cs', k.icon, k.name)}</div>
+  <div class="field"><label>Izoh</label><input class="in" id="nt" value="${esc(t.note || '')}"></div>
+  <div class="field"><label>Sana</label><input class="in" type="date" id="dt" value="${esc(String(t.created_at).slice(0, 10))}"></div>
+  <div class="btns" style="grid-template-columns:1fr 2fr"><button class="btn rd" id="del">🗑 O'chirish</button><button class="btn g" id="sv">Saqlash</button></div>`, () => {
+    $('#cs').onclick = async () => {
+      const v = await pick('Kategoriya', catOpts(t.type), k.id);
+      if (v) { k = catById(v); setSel('cs', k.icon, k.name); }
+    };
+    $('#sv').onclick = () => {
+      const a = parseAmt($('#am').value);
+      if (!a) return toast("Summa noto'g'ri", true);
+      saveDirect($('#sv'), () => api('/tx/' + t.id, { method: 'PUT', body: { amount: a.amount, currency: a.currency, category_id: k.id, note: $('#nt').value.trim(), date: $('#dt').value || String(t.created_at).slice(0, 10) } }).then(() => 'Saqlandi ✓'));
+    };
+    $('#del').onclick = () => askDelete(`${esc(k.icon)} ${esc(k.name)} · ${money(t.amount, t.currency)}`, () => api('/tx/' + t.id, { method: 'DELETE' }).then(() => "O'chirildi"));
+  });
+}
+
+function allTx() {
+  let q = '', type = 'all', cid = 'all', timer;
+  openSheet(`<h3>Barcha yozuvlar</h3>
+  <input class="in" id="sq" placeholder="🔍 Qidirish: izoh, kategoriya, summa..." autocomplete="off">
+  <div class="chips sc mt" id="tf"></div>
+  <div class="glass list mt" id="tl"><div class="empty">Yuklanmoqda…</div></div>`, () => {
+    let seq = 0;
+    const load = async () => {
+      const my = ++seq;
+      const qs = new URLSearchParams({ q, type, limit: '200' });
+      if (cid !== 'all') qs.set('category_id', cid);
+      try {
+        const list = await api('/tx?' + qs);
+        if (my !== seq || !$('#tl')) return;
+        $('#tl').innerHTML = list.map((t) => `<div class="row" data-id="${t.id}"><div class="ri">${esc(t.cat_icon || '🏷')}</div><div class="rt"><b>${esc(t.cat_name || 'Boshqa')}</b><small>${esc(t.note || '')}${t.note ? ' · ' : ''}${hds(t.created_at)}</small></div><div class="amt ${t.type === 'income' ? 'pos' : ''}">${t.type === 'income' ? '+' : '−'}${money(t.amount, t.currency)}</div></div>`).join('') || '<div class="empty">Topilmadi</div>';
+        $$('#tl .row').forEach((r) => r.onclick = () => txEdit(Number(r.dataset.id)));
+      } catch (e) { if ($('#tl')) $('#tl').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    };
+    const draw = () => {
+      const k = cid === 'all' ? null : catById(cid);
+      $('#tf').innerHTML = [['all', 'Hammasi'], ['expense', 'Chiqim'], ['income', 'Kirim']].map(([v, t]) => `<button class="chip ${type === v ? 'on' : ''}" data-t="${v}">${t}</button>`).join('')
+        + `<button class="chip ${k ? 'on' : ''}" id="cf">${k ? esc(k.icon) + ' ' + esc(k.name) : '🏷 Kategoriya'} ▾</button>`;
+      $$('#tf [data-t]').forEach((b) => b.onclick = () => { haptic(); type = b.dataset.t; draw(); load(); });
+      $('#cf').onclick = async () => {
+        const v = await pick("Kategoriya bo'yicha", [{ v: 'all', i: '✨', t: 'Hammasi' }, ...catOpts(type === 'all' ? null : type)], cid);
+        if (v) { cid = v; draw(); load(); }
+      };
+    };
+    $('#sq').oninput = (e) => { q = e.target.value.trim(); clearTimeout(timer); timer = setTimeout(load, 250); };
+    draw(); load();
+  });
+}
+
+async function salarySheet(k, preAmount) {
+  k = k || state.meta?.month;
+  let s;
+  try { s = await api('/salaries'); } catch (e) { return toast(e.message, true); }
+  const cur = s.items.find((x) => x.month === k);
+  const prev = s.items.filter((x) => x.month < k).sort((a, b) => b.month.localeCompare(a.month))[0];
+  const label = cur?.label || (k === s.current ? s.currentLabel : monthName(k));
+  const form = (val) => openSheet(`<h3>${esc(label)} oyligi</h3>
+  <div class="note">Qo'lingizga qancha tushgan bo'lsa, shuni yozing. Jarima bo'lsa, kamaytirilgan summani kiriting.</div>
+  <div class="field"><label>Summa</label><input class="in" id="sa" value="${esc(val ?? cur?.amount ?? '')}" placeholder="${prev ? f(prev.amount) : '3 500 000'}" inputmode="decimal"></div>
+  ${prev && !cur ? `<div class="sugg" style="margin:-6px 0 14px"><button type="button" id="same">↺ O'tgan oydagidek: ${f(prev.amount)}</button></div>` : ''}
+  <div class="btns" style="grid-template-columns:${cur ? '1fr 2fr' : '1fr'}">${cur ? '<button class="btn rd" id="del">🗑</button>' : ''}<button class="btn g" id="go">Davom etish →</button></div>`, () => {
+    $('#same') && ($('#same').onclick = () => { haptic(); $('#sa').value = prev.amount; });
+    $('#del') && ($('#del').onclick = () => askDelete(`${esc(label)} oyligi`, () => api('/salaries/' + k, { method: 'DELETE' }).then(() => "O'chirildi")));
+    $('#go').onclick = () => {
+      const typed = $('#sa').value;
+      const amt = somOf(typed);
+      if (!amt) return toast('Summani yozing', true);
+      let first = false;
+      confirmSheet({
+        icon: '💼', amt: '+' + f(amt), amtCls: 'pos',
+        lines: [['Oy', esc(label)], ['Avvalgi', cur ? f(cur.amount) : 'kiritilmagan']],
+        back: () => form(typed),
+        onOk: async () => {
+          const r = await api('/salaries/' + k, { method: 'PUT', body: { amount: amt, note: '' } });
+          first = !!r.firstForCurrent;
+          return 'Oylik saqlandi ✓';
+        },
+        after: async () => {
+          if (!first) return;
+          try { const gd = await loadGoal(); if (gd.goal) { entry('goal', 'in'); toast("Maqsadga qancha o'tkazdingiz?"); } } catch {}
+        },
+      });
+    };
+  });
+  form(preAmount);
+}
+
+async function recSheet(id) {
+  if (id && !state.rec.length) { try { state.rec = await api('/recurring'); } catch {} }
+  const r = id ? state.rec.find((x) => x.id === Number(id)) : { name: '', amount: '', day: 10, category_id: fallbackCat('expense')?.id };
+  if (!r) return;
+  let k = catById(r.category_id) || fallbackCat('expense'), day = r.day;
+  openSheet(`<h3>${id ? "To'lovni tahrirlash" : "Yangi takroriy to'lov"}</h3>
+  <div class="field"><label>Nomi</label><input class="in" id="rn" value="${esc(r.name)}" placeholder="Internet"></div>
+  <div class="two"><div class="field"><label>Summa</label><input class="in" id="ra" value="${esc(r.amount)}" inputmode="decimal" placeholder="90000"></div><div class="field"><label>Har oy, sana</label>${selBtn('rdy', '📅', day + '-sana')}</div></div>
+  <div class="field"><label>Kategoriya</label>${selBtn('rc', k.icon, k.name)}</div>
+  <div class="btns" style="grid-template-columns:${id ? '1fr 2fr' : '1fr'}">${id ? '<button class="btn rd" id="del">🗑 O\'chirish</button>' : ''}<button class="btn g" id="sv">Saqlash</button></div>`, () => {
+    $('#rdy').onclick = async () => {
+      const v = await pick('Har oyning qaysi kuni?', Array.from({ length: 28 }, (_, i) => ({ v: i + 1, i: '📅', t: `${i + 1}-sana` })), day);
+      if (v) { day = Number(v); setSel('rdy', '📅', day + '-sana'); }
+    };
+    $('#rc').onclick = async () => {
+      const v = await pick('Kategoriya', catOpts('expense'), k.id);
+      if (v) { k = catById(v); setSel('rc', k.icon, k.name); }
+    };
+    $('#sv').onclick = () => {
+      const name = $('#rn').value.trim(), amount = somOf($('#ra').value);
+      if (!name || !amount) return toast('Nom va summani yozing', true);
+      const body = { name, amount, day, category_id: k.id, icon: k.icon };
+      saveDirect($('#sv'), () => api(id ? '/recurring/' + id : '/recurring', { method: id ? 'PUT' : 'POST', body }).then(() => 'Saqlandi ✓'));
+    };
+    $('#del') && ($('#del').onclick = () => askDelete(esc(r.name), () => api('/recurring/' + id, { method: 'DELETE' }).then(() => "O'chirildi")));
+  });
+}
+
+async function recPay(id) {
+  let r = state.rec.find((x) => x.id === Number(id));
+  if (!r) { try { state.rec = await api('/recurring'); r = state.rec.find((x) => x.id === Number(id)); } catch (e) { return toast(e.message, true); } }
+  if (!r) return;
+  confirmSheet({
+    icon: esc(r.icon || r.cat_icon || '🔁'), amt: '−' + f(r.amount), amtCls: 'neg',
+    lines: [["To'lov", esc(r.name)], ['Oy', esc(state.meta?.monthName || '')]], ok: "✅ To'landi",
+    onOk: async () => { await api(`/recurring/${r.id}/pay`, { method: 'POST', body: {} }); return "To'landi ✓"; },
+  });
+}
+
+const EM = ['🍔', '🚇', '📱', '🎮', '👕', '🏠', '💊', '📚', '🎁', '🎧', '🏋️', '☕', '🚗', '✈️', '🐱', '💄', '🧾', '🏷', '💼', '💻', '➕'];
+function catSheet(id) {
+  const c = id ? catById(id) : { name: '', icon: '🏷', kind: 'expense', is_fallback: 0 };
+  if (!c) return;
+  let em = c.icon, kind = c.kind;
+  const list = EM.includes(em) ? EM : [em, ...EM];
+  const canDel = id && !c.is_fallback;
+  openSheet(`<h3>${id ? 'Kategoriyani tahrirlash' : 'Yangi kategoriya'}</h3>
+  <div class="field"><label>Nomi</label><input class="in" id="cn" value="${esc(c.name)}" placeholder="Masalan: Kofe"></div>
+  <div class="field"><label>Turi</label><div class="seg" id="ks"><button class="${kind === 'expense' ? 'on' : ''}" data-k="expense">Chiqim</button><button class="${kind === 'income' ? 'on' : ''}" data-k="income">Kirim</button></div></div>
+  <div class="field"><label>Belgi</label><div class="chips" id="em">${list.map((e) => `<button type="button" class="chip ${e === em ? 'on' : ''}" data-e="${esc(e)}" style="font-size:18px;padding:6px 10px">${esc(e)}</button>`).join('')}</div></div>
+  <div class="btns" style="grid-template-columns:${canDel ? '1fr 2fr' : '1fr'}">${canDel ? '<button class="btn rd" id="del">🗑</button>' : ''}<button class="btn g" id="sv">Saqlash</button></div>`, () => {
+    $$('#ks button').forEach((b) => b.onclick = () => { haptic(); kind = b.dataset.k; $$('#ks button').forEach((x) => x.classList.toggle('on', x === b)); });
+    $$('#em button').forEach((b) => b.onclick = () => { haptic(); em = b.dataset.e; $$('#em button').forEach((x) => x.classList.toggle('on', x === b)); });
+    $('#sv').onclick = () => {
+      const name = $('#cn').value.trim();
+      if (!name) return toast('Nomini yozing', true);
+      saveDirect($('#sv'), () => api(id ? '/categories/' + id : '/categories', { method: id ? 'PUT' : 'POST', body: { name, icon: em, kind } }).then(() => 'Saqlandi ✓'));
+    };
+    $('#del') && ($('#del').onclick = () => askDelete(`${esc(c.icon)} ${esc(c.name)}<br><small style="color:var(--muted)">Yozuvlari "${kind === 'income' ? 'Boshqa kirim' : 'Boshqa'}"ga o'tadi</small>`,
+      () => api('/categories/' + id, { method: 'DELETE' }).then((r) => (r?.moved ? `O'chirildi · ${r.moved} ta yozuv ko'chdi` : "O'chirildi"))));
+  });
+}
+
+async function goalEdit() {
+  let gd = state.goal;
+  if (!gd) { try { gd = await loadGoal(); } catch (e) { return toast(e.message, true); } }
+  const g = gd.goal || { name: '', icon: '🎯', target: '' };
+  const isNew = !gd.goal;
+  let ic = g.icon || '🎯';
+  const ICONS = ['🎯', '🖥️', '📱', '🚗', '🏠', '✈️', '💍', '🎓', '💻', '🏍'];
+  openSheet(`<h3>${isNew ? 'Yangi maqsad' : 'Maqsadni tahrirlash'}</h3>
+  <div class="field"><label>Nomi</label><input class="in" id="gn2" value="${esc(g.name)}" placeholder="PC kompyuter"></div>
+  <div class="field"><label>Kerakli summa</label><input class="in" id="gt" value="${esc(g.target)}" inputmode="decimal" placeholder="8 000 000"></div>
+  <div class="field"><label>Belgi</label><div class="chips" id="gi">${ICONS.map((e) => `<button type="button" class="chip ${e === ic ? 'on' : ''}" data-e="${e}" style="font-size:18px;padding:6px 10px">${e}</button>`).join('')}</div></div>
+  <div class="btns" style="grid-template-columns:${isNew ? '1fr' : '1fr 2fr'}">${isNew ? '' : '<button class="btn rd" id="del">🗑</button>'}<button class="btn g" id="sv">Saqlash</button></div>`, () => {
+    $$('#gi button').forEach((b) => b.onclick = () => { haptic(); ic = b.dataset.e; $$('#gi button').forEach((x) => x.classList.toggle('on', x === b)); });
+    $('#sv').onclick = () => {
+      const name = $('#gn2').value.trim(), target = somOf($('#gt').value);
+      if (!name) return toast('Nomini yozing', true);
+      if (!target) return toast('Summani yozing', true);
+      saveDirect($('#sv'), () => api('/goal', { method: 'PUT', body: { name, icon: ic, target } }).then(() => { state.goal = null; return 'Saqlandi ✓'; }));
+    };
+    $('#del') && ($('#del').onclick = () => askDelete(`${esc(g.name)} maqsadi va tarixi`, () => api('/goal', { method: 'DELETE' }).then(() => { state.goal = null; return "O'chirildi"; })));
+  });
+}
+
+function moveEdit(id) {
+  const m = state.goal?.moves?.find((x) => x.id === Number(id));
+  if (!m) return;
+  openSheet(`<h3>${m.dir === 'in' ? "O'tkazmani" : 'Ishlatishni'} tahrirlash</h3>
+  <div class="field"><label>Summa</label><input class="in" id="am" value="${esc(m.amount)}" inputmode="decimal"></div>
+  <div class="field"><label>Izoh</label><input class="in" id="nt" value="${esc(m.note || '')}"></div>
+  <div class="field"><label>Sana</label><input class="in" type="date" id="dt" value="${esc(String(m.date || '').slice(0, 10))}"></div>
+  <div class="btns" style="grid-template-columns:1fr 2fr"><button class="btn rd" id="del">🗑</button><button class="btn g" id="sv">Saqlash</button></div>`, () => {
+    $('#sv').onclick = () => {
+      const amount = somOf($('#am').value);
+      if (!amount) return toast('Summani yozing', true);
+      saveDirect($('#sv'), () => api('/goal/moves/' + m.id, { method: 'PUT', body: { amount, note: $('#nt').value.trim(), date: $('#dt').value || m.date } }).then(() => { state.goal = null; return 'Saqlandi ✓'; }));
+    };
+    $('#del').onclick = () => askDelete(`${f(m.amount)}${m.note ? ' · ' + esc(m.note) : ''}`, () => api('/goal/moves/' + m.id, { method: 'DELETE' }).then(() => { state.goal = null; return "O'chirildi"; }));
+  });
+}
+
+function settingsSheet() {
+  const s = state.meta?.settings || {};
+  let sd = Number(s.salary_day) || 10, ev = String(s.evening_hour || '21');
+  const save = async (body, msg) => {
+    try { await api('/settings', { method: 'PUT', body }); hapticOk(); toast(msg); loadMeta().then(() => render()).catch(() => {}); }
+    catch (e) { toast(e.message, true); }
+  };
+  openSheet(`<h3>Sozlamalar</h3>
+  <div class="field"><label>Oylik kuni</label>${selBtn('sd', '📅', sd + '-sana')}</div>
+  <div class="note">Shu kuni bot "Oylik qancha tushdi?" deb so'raydi, keyin maqsadga qancha o'tkazganingizni so'raydi.</div>
+  <div class="field"><label>Kechki eslatma</label>${selBtn('ev', '🌙', ev.padStart(2, '0') + ':00')}</div>
+  <div class="note">Agar kun davomida hech narsa yozmagan bo'lsangiz, "Rostdan ham xarajat bo'lmadimi?" deb so'raydi.</div>
+  <button class="btn gh wide" id="ex">📊 Excel'ni botga yuborish</button>`, () => {
+    $('#sd').onclick = async () => {
+      const v = await pick('Oylik kuni', Array.from({ length: 28 }, (_, i) => ({ v: i + 1, i: '📅', t: `${i + 1}-sana` })), sd);
+      if (v) { sd = Number(v); setSel('sd', '📅', sd + '-sana'); save({ salary_day: String(sd) }, 'Oylik kuni saqlandi ✓'); }
+    };
+    $('#ev').onclick = async () => {
+      const v = await pick('Kechki eslatma', ['20', '21', '22', '23'].map((x) => ({ v: x, i: '🌙', t: x + ':00' })), ev);
+      if (v) { ev = v; setSel('ev', '🌙', v + ':00'); save({ evening_hour: v }, 'Eslatma vaqti saqlandi ✓'); }
+    };
+    $('#ex').onclick = async () => {
+      const b = $('#ex'); b.disabled = true; toast('Tayyorlanmoqda...');
+      try { await api('/export', { method: 'POST' }); hapticOk(); toast('Excel botga yuborildi ✓'); } catch (e) { toast(e.message, true); }
+      b.disabled = false;
+    };
   });
 }
 
 // ================= Ovoz bilan yozish =================
 const NO_MIC = 'Botga ovozli xabar yuboring 🎙';
+let stopMic = null;
 function pickMime() {
   const list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/ogg', 'audio/mp4'];
   return list.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
 }
 function bindMic(btn) {
   if (!btn) return;
-  let rec = null, stream = null, chunks = [], held = false, started = 0, busy = false, maxT;
-  const hint = $('#micHint');
-  const setHint = (h) => { if (hint) hint.innerHTML = h; };
+  let rec = null, stream = null, chunks = [], held = false, started = 0, busy = false, maxT, cancelled = false;
+  const pv = () => $('#pv');
+  const setHint = (h) => { if (pv()) pv().innerHTML = h; };
   const cleanup = () => { stream?.getTracks().forEach((t) => t.stop()); stream = null; rec = null; btn.classList.remove('rec'); clearTimeout(maxT); };
+  stopMic = () => { cancelled = true; held = false; try { if (rec?.state === 'recording') rec.stop(); } catch {} cleanup(); };
 
   const start = async (e) => {
     e.preventDefault();
     if (busy || rec) return;
-    held = true;
+    held = true; cancelled = false;
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { held = false; return toast(NO_MIC, true); }
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch { held = false; cleanup(); return toast(NO_MIC, true); }
-    if (!held) { cleanup(); return setHint('🎙 Tugmani <b>bosib turing</b>, gapirib bo\'lgach qo\'yib yuboring'); }
-    try {
-      const mime = pickMime();
-      rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-    } catch { cleanup(); return toast(NO_MIC, true); }
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { held = false; cleanup(); return toast(NO_MIC, true); }
+    if (!held) { cleanup(); return setHint("🎙 Tugmani <b>bosib turing</b>, gapirib bo'lgach qo'yib yuboring"); }
+    try { const mime = pickMime(); rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); }
+    catch { cleanup(); return toast(NO_MIC, true); }
     chunks = [];
     rec.ondataavailable = (ev) => { if (ev.data?.size) chunks.push(ev.data); };
-    rec.onstop = () => send(rec?.mimeType || 'audio/webm');
+    rec.onstop = () => { if (!cancelled) send(rec?.mimeType || 'audio/webm'); };
     rec.start();
     started = Date.now();
     btn.classList.add('rec'); haptic('medium');
-    setHint('🔴 Yozilmoqda... qo\'yib yuborsangiz yuboriladi');
+    setHint("🔴 Yozilmoqda... qo'yib yuborsangiz yuboriladi");
     maxT = setTimeout(stop, 60000);
   };
-  const stop = () => {
-    held = false;
-    if (!rec || rec.state !== 'recording') return;
-    rec.stop();
-  };
+  const stop = () => { held = false; if (!rec || rec.state !== 'recording') return; rec.stop(); };
   const send = async (mime) => {
     const dur = Date.now() - started;
     const blob = new Blob(chunks, { type: (mime || 'audio/webm').split(';')[0] });
@@ -414,258 +819,90 @@ function bindMic(btn) {
       const r = await fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': blob.type || 'audio/webm', 'X-Init-Data': tg?.initData || '' }, body: blob });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'Xato ' + r.status);
-      if (!j.text) { setHint('🎙 Hech narsa eshitilmadi. Qayta urinib ko\'ring'); return; }
-      setHint(`🎙 «${esc(j.text)}»`);
-      applyVoice(j.parsed);
+      if (!j.text) return setHint("🎙 Hech narsa eshitilmadi. Qayta urinib ko'ring");
+      toast(`🎙 «${j.text}»`);
+      applyVoice(j.parsed, j.text);
     } catch (err) {
-      setHint('🎙 Bosib turing va gapiring'); toast(err.message, true);
+      setHint('Summa va izoh yozing yoki 🎙 bosib gapiring'); toast(err.message, true);
     } finally { busy = false; btn.classList.remove('busy'); }
   };
-
   btn.addEventListener('pointerdown', start);
   ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => btn.addEventListener(ev, stop));
   btn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-function selectChip(root, name, v) {
-  const g = $(`.chips[data-name="${name}"]`, root);
-  if (!g) return;
-  $$('.chip', g).forEach((c) => c.classList.toggle('on', String(c.dataset.v) === String(v)));
-}
-function applyVoice(p) {
-  if (!p || p.kind === 'unknown') return toast('Tushunmadim 🤔 Summa va nimaga ekanini ayting', true);
-  const tab = p.kind === 'tx' ? p.type : p.kind;
-  if (p.kind === 'debt' && (p.action === 'repay' || p.action === 'return')) return voiceDebtPay(p);
-  $$('#tseg button').find((b) => b.dataset.t === tab)?.click();
-  const body = $('#ebody');
-  const amountStr = p.currency === 'USD' ? `${p.amount}$` : String(p.amount);
-  if (p.kind === 'tx') {
-    const q = $('#q', body);
-    q.value = `${amountStr}${p.note ? ' ' + p.note : ''}`;
-    // chip'ni "bosamiz" — qo'lda tanlangandek bo'ladi, avtomatik parse uni almashtirmaydi
-    const chip = p.category_id && $(`.chips[data-name="cat"] .chip[data-v="${p.category_id}"]`, body);
-    if (chip) { chip.click(); chip.scrollIntoView({ block: 'nearest', inline: 'center' }); }
-    const plus = p.type === 'income';
-    const c = state.meta.categories.find((x) => x.id === p.category_id);
-    $('#parse').innerHTML = `${plus ? 'Kirim' : 'Chiqim'}: <b class="${plus ? 'p' : 'm'}">${plus ? '+' : '−'}${money(p.amount, p.currency)}${p.currency === 'USD' ? '' : " so'm"}</b>${c ? ` · ${esc(c.icon)} ${esc(c.name)}` : ''} · <i>Saqlash</i>ni bosing`;
-  } else if (p.kind === 'debt') {
-    selectChip(body, 'direction', p.action === 'give' ? 'gave' : 'took');
-    if (p.person) $('input[name=person]', body).value = p.person;
-    $('input[name=amount]', body).value = amountStr;
-    if (p.due) $('input[name=due_date]', body).value = p.due;
-  } else if (p.kind === 'xazna') {
-    selectChip(body, 'dir', p.dir === 'out' ? 'out' : 'in');
-    $('input[name=amount]', body).value = amountStr;
-    if (p.note) $('input[name=note]', body).value = p.note;
-  }
+async function applyVoice(p) {
+  if (!p || p.kind === 'unknown') return toast("Tushunmadim 🤔 Summa va nimaga ekanini ayting", true);
   haptic('medium');
-}
-
-async function voiceDebtPay(p) {
-  const dir = p.action === 'repay' ? 'took' : 'gave';
-  const low = (s) => String(s || '').toLowerCase();
-  const list = await api('/debts').catch(() => []);
-  const d = list.find((x) => !x.closed && x.direction === dir && low(x.person).includes(low(p.person)));
-  if (!d) return toast(`"${p.person || '?'}" bo'yicha ochiq qarz topilmadi`, true);
-  formSheet(dir === 'took' ? `Qarzni qaytardim · ${esc(d.person)}` : `Qarz qaytdi · ${esc(d.person)}`, [
-    { name: 'amount', label: `Summa (qoldiq ${fmt(d.remaining)})`, value: p.currency === 'USD' ? `${p.amount}$` : p.amount, inputmode: 'decimal' },
-    { type: 'chips', name: 'wallet_id', label: 'Hamyon', value: defWallet()?.id, options: walletOpts(), scroll: true },
-  ], async (f) => {
-    const r = await api(`/debts/${d.id}/pay`, { method: 'POST', body: { amount: f.amount || null, wallet_id: Number(f.wallet_id) || null } });
-    return r.debt.closed ? 'Qarz to\'liq yopildi 🎉' : `Qoldi: ${fmt(r.debt.remaining)} so'm`;
-  });
-}
-
-function entryBody(type, dir) {
-  const body = $('#ebody');
-  const dw = defWallet()?.id;
-  if (type === 'expense' || type === 'income') {
-    const ph = type === 'expense' ? '25000 ovqat' : '3 500 000 oylik';
-    body.innerHTML = `
-      <div class="inp"><input id="q" placeholder="${ph}" autocomplete="off" inputmode="text"></div>
-      <div class="parse" id="parse">Summa + izoh yozing: <b>25k taksi</b>, <b>300$ oylik</b></div>
-      <div class="field"><label>Kategoriya</label>${chipsGroup('cat', cats(type).map((c) => ({ v: c.id, t: `${c.icon} ${c.name}` })), '', true)}</div>
-      <div class="field"><label>Hamyon</label>${chipsGroup('wallet', walletOpts(), dw, true)}</div>
-      <button class="btn g wide" id="save">Saqlash</button>`;
-    let manualCat = false, timer;
-    bindChips(body, (n) => { if (n === 'cat') manualCat = true; });
-    const q = $('#q', body);
-    setTimeout(() => q.focus(), 300);
-    q.oninput = () => {
-      clearTimeout(timer);
-      timer = setTimeout(async () => {
-        if (!q.value.trim()) { $('#parse').innerHTML = 'Summa + izoh yozing'; return; }
-        try {
-          const r = await api('/parse', { method: 'POST', body: { text: q.value, type } });
-          if (!r.ok) { $('#parse').textContent = 'Summani tushunmadim…'; return; }
-          const plus = r.type === 'income';
-          $('#parse').innerHTML = `${plus ? 'Kirim' : 'Chiqim'}: <b class="${plus ? 'p' : 'm'}">${plus ? '+' : '−'}${money(r.amount, r.currency)}${r.currency === 'USD' ? '' : " so'm"}</b> · ${esc(r.category.icon)} ${esc(r.category.name)}`;
-          if (!manualCat && r.type === type) {
-            $$('.chips[data-name="cat"] .chip', body).forEach((c) => c.classList.toggle('on', Number(c.dataset.v) === r.category_id));
-          }
-        } catch {}
-      }, 250);
-    };
-    const save = async () => {
-      if (!q.value.trim()) return toast('Summani yozing', true);
-      $('#save').disabled = true;
+  const amtStr = p.amount ? (p.currency === 'USD' ? `${p.amount}$` : String(p.amount)) : '';
+  if (p.kind === 'tx') {
+    const t = p.type === 'income' ? 'income' : 'expense';
+    return entry(t, null, { text: `${amtStr}${p.note ? ' ' + p.note : ''}`.trim(), cat: p.category_id || null, manual: !!p.category_id });
+  }
+  if (p.kind === 'debt') {
+    if (p.action === 'repay' || p.action === 'return') {
       try {
-        const r = await api('/tx', { method: 'POST', body: { text: q.value, type, category_id: Number(chipVal(body, 'cat')) || null, wallet_id: Number(chipVal(body, 'wallet')) || null } });
-        closeSheet(); haptic('medium');
-        toast(r.alert || (r.tx.type === 'income' ? 'Kirim yozildi ✓' : 'Chiqim yozildi ✓'), false);
-        refresh();
-      } catch (e) { toast(e.message, true); $('#save').disabled = false; }
-    };
-    $('#save').onclick = save;
-    q.onkeydown = (e) => { if (e.key === 'Enter') save(); };
-    return;
+        const d = await api('/debts/people');
+        const key = normKey(p.person);
+        const hit = d.people.find((x) => x.key === key) || d.people.find((x) => key && x.key.includes(key));
+        if (hit) return personSheet(hit.key);
+      } catch {}
+      return toast(`"${p.person || '?'}" bo'yicha qarz topilmadi`, true);
+    }
+    return entry('debt', null, { dir: p.action === 'give' ? 'gave' : 'took', name: p.person || '', amount: amtStr, reason: p.reason || p.note || '', due: p.due || '' });
   }
-
-  if (type === 'debt') {
-    body.innerHTML = `<form id="ef">
-      ${fieldHtml({ type: 'chips', name: 'direction', label: 'Turi', value: dir || 'took', options: [{ v: 'took', t: '↙ Qarz oldim' }, { v: 'gave', t: '↗ Qarz berdim' }] })}
-      ${fieldHtml({ name: 'person', label: 'Kim', placeholder: 'Ism' })}
-      ${fieldHtml({ name: 'amount', label: 'Summa', placeholder: '500000 yoki 500k', inputmode: 'decimal' })}
-      ${fieldHtml({ name: 'due_date', label: 'Qaytarish muddati (ixtiyoriy)', type: 'date' })}
-      ${fieldHtml({ type: 'chips', name: 'wallet_id', label: 'Hamyon', value: dw, options: walletOpts(), scroll: true })}
-      ${fieldHtml({ type: 'chips', name: 'affect', label: "Hamyon qoldig'iga ta'sir qilsinmi?", value: '1', options: [{ v: '1', t: 'Ha' }, { v: '0', t: "Yo'q, faqat yozib qo'y" }] })}
-      <button class="btn g wide" type="submit">Saqlash</button></form>`;
-  } else {
-    body.innerHTML = `<form id="ef">
-      ${fieldHtml({ type: 'chips', name: 'dir', label: 'Amal', value: dir || 'in', options: [{ v: 'in', t: '🏦 Xaznaga qo\'shish' }, { v: 'out', t: '↩ Xaznadan olish' }] })}
-      ${fieldHtml({ name: 'amount', label: 'Summa', placeholder: '200000', inputmode: 'decimal' })}
-      ${fieldHtml({ type: 'chips', name: 'wallet_id', label: 'Qaysi hamyondan / hamyonga', value: dw, options: walletOpts(), scroll: true })}
-      ${fieldHtml({ name: 'note', label: 'Izoh (ixtiyoriy)', placeholder: 'Noutbuk uchun' })}
-      <button class="btn o wide" type="submit">Saqlash</button></form>`;
-  }
-  bindChips(body);
-  $('#ef').onsubmit = async (e) => {
-    e.preventDefault();
-    const data = Object.fromEntries(new FormData(e.target));
-    $$('.chips[data-name]', body).forEach((g) => { data[g.dataset.name] = chipVal(body, g.dataset.name); });
-    data.wallet_id = Number(data.wallet_id) || null;
-    try {
-      if (type === 'debt') await api('/debts', { method: 'POST', body: { ...data, affect: data.affect !== '0' } });
-      else await api('/xazna', { method: 'POST', body: data });
-      closeSheet(); haptic('medium'); toast('Saqlandi ✓'); refresh();
-    } catch (err) { toast(err.message, true); }
-  };
-}
-
-// ================= Sozlamalar =================
-function settingsSheet() {
-  const s = state.meta.settings;
-  formSheet('Sozlamalar', [
-    { name: 'expected_income', label: "Oylik kirim (kutilgan, so'm)", value: s.expected_income !== '0' ? s.expected_income : '', placeholder: '3 500 000', inputmode: 'numeric' },
-    { name: 'salary_day', label: 'Oylik kuni (oyning nechanchi kuni)', value: s.salary_day, type: 'number', inputmode: 'numeric' },
-    { name: 'xazna_percent', label: 'Kirimdan xaznaga (%)', value: s.xazna_percent, type: 'number', inputmode: 'numeric' },
-    { name: 'xazna_start', label: "Xaznada hozir bor (boshlang'ich)", value: s.xazna_start !== '0' ? s.xazna_start : '', placeholder: '0', inputmode: 'numeric' },
-    { name: 'goal_name', label: 'Maqsad nomi', value: s.goal_name, placeholder: 'Noutbuk' },
-    { name: 'goal_amount', label: 'Maqsad summasi', value: s.goal_amount !== '0' ? s.goal_amount : '', placeholder: '8 000 000', inputmode: 'numeric' },
-  ], async (d) => { await api('/settings', { method: 'PUT', body: d }); return 'Sozlamalar saqlandi ✓'; },
-  { note: "Kunlik limit = (kirim − xazna − majburiy to'lovlar − qarz qaytarish − sarflangan) ÷ qolgan kunlar" });
+  if (p.kind === 'goal') return entry('goal', p.dir === 'out' ? 'out' : 'in', { amount: amtStr, note: p.note || '' });
+  if (p.kind === 'salary') return salarySheet(state.meta?.month, amtStr);
+  if (p.kind === 'edit_last') return toast('Oxirgi yozuvni tahrirlash uchun botda /edit ishlating');
+  return toast('Tushunmadim 🤔', true);
 }
 
 // ================= Harakatlar =================
-const ACTIONS = {
+const ACT = {
+  entry: (t, a) => entry(t || 'expense', a),
+  alltx: () => allTx(),
+  salary: () => salarySheet(state.meta?.month),
+  saledit: (k) => salarySheet(k),
   settings: () => settingsSheet(),
-  entry: (el) => entrySheet(el.dataset.type, el.dataset.dir),
-  'all-tx': async () => {
-    const list = await api('/tx?limit=100');
-    openSheet(`<h3>Barcha yozuvlar</h3><div class="glass list" id="allList">${list.length ? list.map((t) => txRow(t, true)).join('') : '<div class="empty">Yozuv yo\'q</div>'}</div>`);
+  theme: () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'),
+  how: () => howSheet(),
+  tx: (id) => txEdit(Number(id)),
+  recpay: (id) => recPay(id),
+  recedit: (id) => recSheet(Number(id)),
+  recadd: () => recSheet(),
+  catedit: (id) => catSheet(Number(id)),
+  catadd: () => catSheet(),
+  person: (...k) => personSheet(k.join(':')),
+  debtpay: (id) => debtPay(id),
+  debtedit: (id) => debtEdit(id),
+  debtdel: (id) => {
+    const d = debtOf(id); if (!d) return;
+    const key = state.person.key;
+    askDelete(`${esc(state.person.name)} · ${f(d.amount)}${d.reason ? ' · ' + esc(d.reason) : ''}`, () => api('/debts/' + d.id, { method: 'DELETE' }).then(() => "O'chirildi"), () => personSheet(key));
   },
-  'tx-del': async (el) => {
-    if (!(await confirm2("Yozuv o'chirilsinmi?"))) return;
-    await api('/tx/' + el.dataset.id, { method: 'DELETE' });
-    el.closest('.row')?.remove(); toast("O'chirildi"); refresh();
+  paydel: (id, pid) => {
+    const d = debtOf(id); if (!d) return;
+    const x = d.pays.find((y) => y.id === Number(pid));
+    const key = state.person.key;
+    askDelete(`${d.direction === 'took' ? 'Qaytardim' : 'Qaytdi'} · ${f(x?.amount)} · ${hd(x?.created_at)}`, () => api(`/debts/${d.id}/pay/${pid}`, { method: 'DELETE' }).then(() => "To'lov o'chirildi"), () => personSheet(key));
   },
-  'wallet-add': () => formSheet('Yangi hamyon', [
-    { name: 'name', label: 'Nomi', placeholder: 'Humo karta' },
-    { name: 'icon', label: 'Emoji', placeholder: '💳', value: '💳' },
-    { type: 'chips', name: 'currency', label: 'Valyuta', value: 'UZS', options: [{ v: 'UZS', t: "So'm" }, { v: 'USD', t: 'Dollar' }] },
-  ], async (d) => { await api('/wallets', { method: 'POST', body: d }); return 'Hamyon qo\'shildi ✓'; }),
-  wallet: (el) => {
-    const w = wallets().find((x) => x.id === Number(el.dataset.id));
-    formSheet(`${w.icon} ${esc(w.name)}`, [
-      { name: 'balance', label: `Hozirgi qoldiq (${w.currency === 'USD' ? 'dollar' : "so'm"})`, value: w.balance, inputmode: 'decimal' },
-      { type: 'chips', name: 'action', label: 'Qo\'shimcha', value: 'none', options: [{ v: 'none', t: '—' }, { v: 'default', t: '⭐ Asosiy qilish' }, { v: 'archive', t: "🗑 O'chirish" }] },
-    ], async (d) => {
-      if (d.action === 'archive') { await api('/wallets/' + w.id, { method: 'DELETE' }); return "Hamyon o'chirildi"; }
-      await api(`/wallets/${w.id}/balance`, { method: 'POST', body: { balance: d.balance } });
-      if (d.action === 'default') await api(`/wallets/${w.id}/default`, { method: 'POST' });
-      return 'Saqlandi ✓';
-    }, { note: "Qoldiqni o'zgartirsangiz, farq \"qoldiq to'g'rilandi\" deb yoziladi (hisobotga kirmaydi)." });
-  },
-  transfer: () => formSheet("Hamyonlar orasida o'tkazma", [
-    { type: 'select', name: 'from', label: 'Qayerdan', value: defWallet()?.id, options: walletOpts() },
-    { type: 'select', name: 'to', label: 'Qayerga', value: wallets().find((w) => w.id !== defWallet()?.id)?.id, options: walletOpts() },
-    { name: 'amount', label: 'Summa (qayerdan hamyon valyutasida)', placeholder: '100000', inputmode: 'decimal' },
-  ], async (d) => { await api('/transfer', { method: 'POST', body: d }); return "O'tkazildi ✓"; }),
-  'debt-pay': (el) => {
-    formSheet('Qarz to\'lovi', [
-      { name: 'amount', label: "Summa (bo'sh qoldirsangiz — hammasi)", placeholder: 'Masalan 200000', inputmode: 'decimal' },
-      { type: 'chips', name: 'wallet_id', label: 'Hamyon', value: defWallet()?.id, options: walletOpts(), scroll: true },
-    ], async (d) => {
-      const r = await api(`/debts/${el.dataset.id}/pay`, { method: 'POST', body: { amount: d.amount || null, wallet_id: Number(d.wallet_id) || null } });
-      return r.debt.closed ? 'Qarz to\'liq yopildi 🎉' : `Qoldi: ${fmt(r.debt.remaining)} so'm`;
-    });
-  },
-  'debt-del': async (el) => {
-    if (!(await confirm2("Qarz va unga bog'liq yozuvlar o'chirilsinmi?"))) return;
-    await api('/debts/' + el.dataset.id, { method: 'DELETE' }); toast("O'chirildi"); refresh();
-  },
-  dfilter: (el) => { state.debtFilter = el.dataset.v; renderDebts(); },
-  period: (el) => { state.period = el.dataset.v; renderReport(); },
-  export: async () => { toast('Tayyorlanmoqda...'); await api('/export', { method: 'POST' }); toast('Excel botga yuborildi ✓'); },
-  rate: async () => { const r = await api('/rate/refresh', { method: 'POST' }); toast(`1$ = ${fmt(r.rate)} so'm`); refresh(); },
-  'budget-add': () => budgetForm(),
-  'budget-edit': (el) => budgetForm(Number(el.dataset.id)),
-  'rec-add': () => formSheet("Takroriy to'lov", [
-    { name: 'name', label: 'Nomi', placeholder: 'Internet' },
-    { name: 'amount', label: 'Summa', placeholder: '90000', inputmode: 'decimal' },
-    { name: 'day', label: 'Har oyning nechanchi kuni', type: 'number', value: 10, inputmode: 'numeric' },
-    { type: 'chips', name: 'category_id', label: 'Kategoriya', value: '', scroll: true, options: cats('expense').map((c) => ({ v: c.id, t: `${c.icon} ${c.name}` })) },
-  ], async (d) => { await api('/recurring', { method: 'POST', body: d }); return "Qo'shildi ✓"; }),
-  'rec-pay': async (el) => { await api(`/recurring/${el.dataset.id}/pay`, { method: 'POST', body: {} }); haptic('medium'); toast("To'landi ✓"); refresh(); },
-  'rec-del': async (el) => { if (!(await confirm2("To'lov o'chirilsinmi?"))) return; await api('/recurring/' + el.dataset.id, { method: 'DELETE' }); refresh(); },
-  'proj-add': () => formSheet('Freelance loyiha', [
-    { name: 'name', label: 'Loyiha', placeholder: 'Kafe landing' },
-    { name: 'client', label: 'Mijoz (ixtiyoriy)', placeholder: 'Kwork / ism' },
-    { name: 'price', label: 'Kelishilgan narx', placeholder: '2 500 000 yoki 200$', inputmode: 'decimal' },
-    { name: 'due_date', label: "To'lov muddati (ixtiyoriy)", type: 'date' },
-  ], async (d) => { await api('/projects', { method: 'POST', body: d }); return "Loyiha qo'shildi ✓"; }),
-  'proj-pay': (el) => formSheet("Loyihadan to'lov", [
-    { name: 'amount', label: 'Kelgan summa', value: el.dataset.rem, inputmode: 'decimal' },
-    { type: 'chips', name: 'wallet_id', label: 'Hamyon', value: defWallet()?.id, options: walletOpts(), scroll: true },
-  ], async (d) => { await api(`/projects/${el.dataset.id}/pay`, { method: 'POST', body: { ...d, wallet_id: Number(d.wallet_id) || null } }); return 'Kirim yozildi ✓'; }),
-  'proj-del': async (el) => { if (!(await confirm2("Loyiha o'chirilsinmi? (Kirimlar qoladi)"))) return; await api('/projects/' + el.dataset.id, { method: 'DELETE' }); refresh(); },
+  dfilter: (v) => { state.debtF = v; renderDebts().catch((e) => toast(e.message, true)); },
+  per: (v) => { state.per = v; renderRep().catch((e) => toast(e.message, true)); },
+  month: (k) => monthSheet(k),
+  goaledit: () => goalEdit(),
+  moveedit: (id) => moveEdit(id),
 };
-
-function budgetForm(catId) {
-  formSheet('Oylik limit', [
-    { type: 'select', name: 'category_id', label: 'Kategoriya', value: catId || cats('expense')[0]?.id, options: cats('expense').map((c) => ({ v: c.id, t: `${c.icon} ${c.name}` })) },
-    { name: 'limit', label: "Oylik limit (0 — o'chirish)", placeholder: '800000', inputmode: 'decimal' },
-  ], async (d) => { await api('/budgets', { method: 'POST', body: d }); return 'Limit saqlandi ✓'; });
-}
-
-function confirm2(msg) {
-  if (tg?.showConfirm && tg.platform !== 'unknown') return new Promise((res) => tg.showConfirm(msg, (ok) => res(!!ok)));
-  return Promise.resolve(window.confirm(msg));
-}
-
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
-  const fn = ACTIONS[el.dataset.act];
-  if (!fn) return;
-  e.preventDefault(); haptic();
-  try { await fn(el); } catch (err) { toast(err.message, true); }
-});
+  const [a, ...args] = el.dataset.act.split(':');
+  if (!ACT[a]) return;
+  e.preventDefault(); e.stopPropagation(); haptic();
+  try { await ACT[a](...args); } catch (err) { toast(err.message, true); }
+}, true);
 
 // ================= Start =================
 (async () => {
   try { await loadMeta(); await render('home'); }
-  catch (e) {
-    $('#s-home').innerHTML = `<div class="glass empty"><div class="e">🔒</div>${esc(e.message)}</div>`;
-  }
+  catch (e) { $('#s-home').innerHTML = errCard(e); }
 })();

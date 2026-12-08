@@ -1,4 +1,5 @@
-// Erkin matnni tushunish: "-25000 ovqat", "+300$ oylik", "qarz oldim Aziz 500k 15.12", "xazna 200000"
+// Erkin matnni tushunish: "-25000 ovqat", "oylik 3500000", "qarz oldim Aziz 500k 15.12, telefon uchun",
+// "maqsad 200000", "/edit 30000"
 import { dayStr, startOfDay } from './util.js';
 
 const UNIT = { k: 1e3, 'к': 1e3, ming: 1e3, mln: 1e6, million: 1e6, mlrd: 1e9 };
@@ -44,17 +45,55 @@ export function extractDate(text) {
   return { date: dayStr(new Date(year, month, day)), rest: clean(text.replace(m[0], ' ')) };
 }
 
+// "Temurdan" → "Temur", "Sardorga" → "Sardor" (qisqa ismlarga tegmaymiz: "Olga")
+const stripCase = (w) => w.replace(/(dan|ga|ka|qa)$/i, (m, s) => (w.length - s.length >= 3 ? '' : m));
+const KIN = /^(aka|opa|uka|singil|ota|ona|bro|amaki|tog'a|xola|amma)$/i;
+
+// Qarz matnidan ism va sabab: "Temur yo'l kira uchun", "Aziz aka, telefon"
+export function splitPersonReason(s) {
+  const txt = clean(String(s || ''));
+  if (!txt) return { person: '', reason: '' };
+  const comma = txt.indexOf(',');
+  if (comma > 0) {
+    return { person: clean(txt.slice(0, comma)).split(' ').map((w, i) => (i === 0 ? stripCase(w) : w)).join(' '), reason: clean(txt.slice(comma + 1).replace(/\buchun\b/gi, ' ')) };
+  }
+  const words = txt.split(' ');
+  if (/\buchun\b/i.test(txt) && words.length > 1) {
+    const n = KIN.test(words[1] || '') ? 2 : 1;
+    return { person: [stripCase(words[0]), ...words.slice(1, n)].join(' '), reason: clean(words.slice(n).join(' ').replace(/\buchun\b/gi, ' ')) };
+  }
+  return { person: words.map((w, i) => (i === 0 ? stripCase(w) : w)).join(' '), reason: '' };
+}
+
 export function parse(input) {
   const text = String(input || '').trim();
   if (!text) return null;
   const low = text.toLowerCase();
 
-  // Xazna
-  const xm = low.match(/^xazna(ga|dan)?(?=\s|$|\d)/);
-  if (xm) {
-    const a = parseAmount(text.slice(xm[0].length));
-    if (!a) return { kind: 'error', error: "Summani yozing: xazna 200000" };
-    return { kind: 'xazna', dir: xm[1] === 'dan' ? 'out' : 'in', amount: a.amount, currency: a.currency, note: a.rest };
+  // Oxirgi yozuvni tahrirlash: "/edit 30000", "/edit ovqat", "oxirgisini 30000 qil"
+  const em = text.match(/^\/edit(?:@\w+)?(?:\s+([\s\S]*))?$/i) || text.match(/^oxirgi(?:sini|si|ni)?\s+(.+?)\s+(?:qil|qiling|ga o'zgartir|ga ozgartir)$/i);
+  if (em) {
+    const arg = clean(em[1] || '');
+    if (!arg) return { kind: 'edit', amount: null, currency: 'UZS', category: null };
+    const a = /^\D*\d/.test(arg) ? parseAmount(arg) : null;
+    return { kind: 'edit', amount: a?.amount ?? null, currency: a?.currency || 'UZS', category: a ? (a.rest || null) : arg };
+  }
+
+  // Maqsad (eski "xazna" buyruqlari ham): "maqsad 200000", "maqsaddan 100000", "xaznaga 200k"
+  const gm = low.match(/^(maqsad|xazna)(ga|dan)?(?=\s|$|\d)/);
+  if (gm) {
+    const a = parseAmount(text.slice(gm[0].length));
+    if (!a) return { kind: 'error', error: 'Summani yozing: maqsad 200000' };
+    return { kind: 'goal', dir: gm[2] === 'dan' ? 'out' : 'in', amount: a.amount, currency: a.currency, note: a.rest };
+  }
+
+  // Oylik: "oylik 3500000", "+3.5mln oylik", "oylik tushdi 3 350 000 (jarima bor)"
+  if (/(^|[\s+])(oylik|maosh|ojlik)(\b|$)/i.test(low) && !/^[-−–]/.test(text)) {
+    const a = parseAmount(text.replace(/^\+/, ''));
+    if (a) {
+      const note = clean(a.rest.replace(/\b(oylik\w*|maosh\w*|tushdi|keldi|oldim|berildi|so'm|som)\b/gi, ' ').replace(/[()]/g, ' '));
+      return { kind: 'salary', amount: a.amount, currency: a.currency, note };
+    }
   }
 
   // Qarz
@@ -66,11 +105,12 @@ export function parse(input) {
   if (action) {
     const { date, rest } = extractDate(text);
     const a = parseAmount(rest);
-    const person = clean(
+    const left = clean(
       (a ? a.rest : rest)
-        .replace(/\b(qarz\w*|oldim|olindi|berdim|berildi|qaytardim|qaytdi|qaytardi|qaytarib|berdi|dan|ga|so'm|som)\b/gi, ' ')
+        .replace(/(^|\s)(qarz\S*|oldim|olindi|berdim|berildi|qaytardim|qaytdi|qaytardi|qaytarib|berdi|dan|ga|so'm|som)(?=\s|,|$)/gi, ' ')
     );
-    return { kind: 'debt', action, person, amount: a?.amount ?? null, currency: a?.currency || 'UZS', due: date };
+    const { person, reason } = splitPersonReason(left);
+    return { kind: 'debt', action, person, reason, amount: a?.amount ?? null, currency: a?.currency || 'UZS', due: date };
   }
 
   // Oddiy kirim/chiqim

@@ -4,14 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { webhookCallback } from 'grammy';
 import { config } from './config.js';
-import { db, ready, getSettings, setSetting, SETTING_KEYS, getSetting } from './db.js';
+import { db, ready, getSettings, setSetting } from './db.js';
 import { parse, toAmount } from './parse.js';
 import { usdRate, refreshRate } from './rate.js';
 import { bot, sendExport } from './bot.js';
 import { morning, evening } from './cron.js';
 import * as F from './finance.js';
 import { aiEnabled, transcribe, understand, toParsed } from './ai.js';
-import { ts } from './util.js';
+import { ts, dayStr, ymOf, monthLabel, monthName } from './util.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -50,7 +50,7 @@ function cronAuth(req, res, next) {
 
 const h = (fn) => async (req, res) => {
   try { res.json((await fn(req, res)) ?? { ok: true }); }
-  catch (e) { res.status(400).json({ error: e.message }); }
+  catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 };
 const amt = (v) => { const a = toAmount(v); if (!a) throw new Error('Summani to\'g\'ri yozing'); return a; };
 const id = (req) => Number(req.params.id);
@@ -86,7 +86,9 @@ export function createServer() {
 
   // Telegram webhook (faqat WEBHOOK_SECRET o'rnatilgan bo'lsa)
   if (bot && process.env.WEBHOOK_SECRET) {
-    app.post('/api/bot', dedupeUpdate, webhookCallback(bot, 'express', {
+    // Avval secret tekshiriladi — begona so'rov update_id'ni "band qilib" qo'ya olmasin
+    const botAuth = (req, res, next) => (safeEq(req.get('X-Telegram-Bot-Api-Secret-Token'), process.env.WEBHOOK_SECRET) ? next() : res.status(401).json({ error: 'unauthorized' }));
+    app.post('/api/bot', botAuth, dedupeUpdate, webhookCallback(bot, 'express', {
       secretToken: process.env.WEBHOOK_SECRET,
       timeoutMilliseconds: WEBHOOK_TIMEOUT,
       onTimeout: 'return',
@@ -98,24 +100,29 @@ export function createServer() {
   // Vercel Cron (Authorization: Bearer CRON_SECRET)
   app.get('/api/cron/morning', cronAuth, h(async () => {
     const rate = await refreshRate();
-    await morning();
-    return { ok: true, job: 'morning', rate };
+    const r = await morning();
+    return { ok: true, job: 'morning', rate, ...r };
   }));
-  app.get('/api/cron/evening', cronAuth, h(async () => {
-    await evening();
-    return { ok: true, job: 'evening' };
+  // ?h=20..23 — Vercel'da bir nechta kechki cron; faqat sozlamadagi soatga mos kelgani ishlaydi
+  app.get('/api/cron/evening', cronAuth, h(async (req) => {
+    const r = await evening({ hour: req.query.h != null ? Number(req.query.h) : null });
+    return { ok: true, job: 'evening', ...r };
   }));
 
   const api = express.Router();
   api.use(auth);
+  const ym = (req) => { const m = String(req.params.ym || ''); if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) throw new Error("Oy noto'g'ri"); return m; };
+  const optAmt = (v) => (v == null || v === '' ? null : amt(v));
+  const uzs = async (v) => { const a = amt(v); return a.currency === 'USD' ? Math.round(a.amount * await usdRate()) : Math.round(a.amount); };
 
   api.get('/meta', h(async () => {
-    const [categories, wallets, settings, rate] = await Promise.all([F.listCategories(), F.walletBalances(), getSettings(), usdRate()]);
-    return { categories, wallets, settings, rate };
+    const [categories, settings, rate] = await Promise.all([F.listCategories(), getSettings(), usdRate()]);
+    const now = new Date(), month = ymOf(now);
+    return { categories, settings, rate, today: dayStr(now), month, monthLabel: monthLabel(month), monthName: monthName(month) };
   }));
   api.get('/dashboard', h(() => F.dashboard()));
 
-  // Yozuvlar
+  // ---- Yozuvlar ----
   api.post('/parse', h(async (req) => {
     const p = parse(req.body.text || '');
     if (!p || p.kind !== 'tx') return { ok: false };
@@ -137,71 +144,111 @@ export function createServer() {
     }
     return { text, parsed };
   }));
-  api.get('/tx', h((req) => F.recentTx(Math.min(500, Number(req.query.limit) || 50))));
+  api.get('/tx', h((req) => F.searchTx(req.query)));
+  api.get('/tx/:id', h(async (req) => { const t = await F.getTx(id(req)); if (!t) throw new Error('Yozuv topilmadi'); return t; }));
   api.post('/tx', h(async (req) => {
-    const { text, type, category_id, wallet_id } = req.body;
-    const p = parse(text || '');
-    if (!p || p.kind !== 'tx') throw new Error('Summani tushunmadim. Masalan: 25000 ovqat');
-    const tx = await F.addTx(await F.resolveTx(p, { type, category_id, wallet_id }));
-    return { tx, alert: tx.type === 'expense' ? await F.budgetAlert(tx.category_id) : null };
+    const b = req.body;
+    let data;
+    if (b.text && b.amount == null) { // eski format: erkin matn
+      const p = parse(b.text);
+      if (!p || p.kind !== 'tx') throw new Error('Summani tushunmadim. Masalan: 25000 ovqat');
+      data = await F.resolveTx(p, { type: b.type, category_id: b.category_id });
+    } else {
+      const a = amt(b.currency === 'USD' && typeof b.amount === 'number' ? `${b.amount}$` : b.amount);
+      data = await F.resolveTx({ type: b.type === 'income' || b.type === 'expense' ? b.type : null, amount: a.amount, currency: a.currency, note: String(b.note || '').trim() },
+        { type: b.type, category_id: Number(b.category_id) || null });
+    }
+    if (b.date && /^\d{4}-\d{2}-\d{2}$/.test(b.date) && b.date !== dayStr()) {
+      if (b.date > dayStr()) throw new Error("Kelajakdagi sanaga yozib bo'lmaydi");
+      data.created_at = `${b.date} ${ts().slice(11)}`;
+    }
+    return { tx: await F.addTx(data) };
+  }));
+  api.put('/tx/:id', h(async (req) => {
+    const b = req.body;
+    const a = optAmt(b.currency === 'USD' && typeof b.amount === 'number' ? `${b.amount}$` : b.amount);
+    return F.updateTx(id(req), { amount: a?.amount, currency: a?.currency, category_id: b.category_id, note: b.note, date: b.date });
   }));
   api.delete('/tx/:id', h((req) => F.deleteTx(id(req))));
 
-  // Hamyonlar
-  api.post('/wallets', h((req) => F.addWallet(req.body)));
-  api.post('/wallets/:id/balance', h((req) => F.setWalletBalance(id(req), Number(String(req.body.balance).replace(/\s/g, '')))));
-  api.post('/wallets/:id/default', h((req) => F.setDefaultWallet(id(req))));
-  api.delete('/wallets/:id', h((req) => F.archiveWallet(id(req))));
-  api.post('/transfer', h((req) => F.transfer({ from: Number(req.body.from), to: Number(req.body.to), amount: amt(req.body.amount).amount })));
+  // ---- Oyliklar ----
+  api.get('/salaries', h(() => F.listSalaries()));
+  api.put('/salaries/:ym', h(async (req) => F.setSalary(ym(req), await uzs(req.body.amount), req.body.note || '')));
+  api.delete('/salaries/:ym', h((req) => F.deleteSalary(ym(req))));
 
-  // Xazna
-  api.post('/xazna', h((req) => {
-    const a = amt(req.body.amount);
-    return F.xaznaMove({ dir: req.body.dir, amount: a.amount, currency: a.currency, wallet_id: req.body.wallet_id || null, note: req.body.note });
+  // ---- Maqsad ----
+  api.get('/goal', h(async () => {
+    const [goal, moves, suggestions] = await Promise.all([F.goalInfo(), F.goalMoves(), F.goalSuggestions()]);
+    return { goal, moves, suggestions };
   }));
+  api.put('/goal', h(async (req) => F.saveGoal({ name: req.body.name, icon: req.body.icon, target: req.body.target == null || req.body.target === '' ? null : await uzs(req.body.target) })));
+  api.delete('/goal', h(() => F.deleteGoal()));
+  api.post('/goal/moves', h(async (req) => F.addGoalMove({ dir: req.body.dir, amount: await uzs(req.body.amount), note: req.body.note, date: req.body.date })));
+  api.put('/goal/moves/:id', h(async (req) => F.updateGoalMove(id(req), { amount: req.body.amount == null || req.body.amount === '' ? null : await uzs(req.body.amount), note: req.body.note, date: req.body.date })));
+  api.delete('/goal/moves/:id', h((req) => F.deleteGoalMove(id(req))));
 
-  // Qarzlar
+  // ---- Qarzlar ----
   api.get('/debts', h(() => F.listDebts()));
+  api.get('/debts/people', h(() => F.debtPeople()));
+  api.get('/debts/people/:key', h((req) => F.debtPerson(String(req.params.key))));
   api.post('/debts', h((req) => {
     const a = amt(req.body.amount);
     return F.createDebt({
       person: req.body.person, direction: req.body.direction, amount: a.amount, currency: a.currency,
-      due_date: req.body.due_date || null, note: req.body.note, wallet_id: req.body.wallet_id || null,
+      due_date: req.body.due_date || null, reason: req.body.reason ?? req.body.note ?? '',
       affect: req.body.affect !== false && req.body.affect !== '0',
     });
   }));
-  api.post('/debts/:id/pay', h((req) => F.payDebt({ id: id(req), amount: req.body.amount ? amt(req.body.amount).amount : null, wallet_id: req.body.wallet_id || null })));
+  api.put('/debts/:id', h(async (req) => F.updateDebt(id(req), {
+    person: req.body.person, amount: req.body.amount == null || req.body.amount === '' ? null : await uzs(req.body.amount),
+    reason: req.body.reason, due_date: req.body.due_date,
+  })));
   api.delete('/debts/:id', h((req) => F.deleteDebt(id(req))));
+  api.post('/debts/:id/pay', h(async (req) => F.payDebt({ id: id(req), amount: req.body.amount ? await uzs(req.body.amount) : null })));
+  api.delete('/debts/:id/pay/:payId', h((req) => F.deleteDebtPay(id(req), Number(req.params.payId))));
 
-  // Hisobot va reja
-  api.get('/report', h((req) => F.report(req.query.period || 'month')));
-  api.get('/plan', h(async () => {
-    const [budgets, recurring, projects, plan, rate, rate_date] = await Promise.all([
-      F.listBudgets(), F.listRecurring(), F.listProjects(), F.monthPlan(), usdRate(), getSetting('usd_rate_date'),
-    ]);
-    return { budgets, recurring, projects, plan, rate, rate_date };
-  }));
-  api.post('/budgets', h((req) => F.setBudget(Number(req.body.category_id), toAmount(req.body.limit)?.amount || 0)));
-  api.delete('/budgets/:id', h((req) => F.setBudget(id(req), 0)));
-  api.post('/recurring', h((req) => F.addRecurring({ ...req.body, amount: amt(req.body.amount).amount, category_id: Number(req.body.category_id) || null })));
-  api.post('/recurring/:id/pay', h((req) => F.payRecurring(id(req), req.body.wallet_id || null)));
+  // ---- Takroriy to'lovlar ----
+  api.get('/recurring', h(() => F.listRecurring()));
+  api.post('/recurring', h(async (req) => ({ id: await F.addRecurring({ ...req.body, amount: await uzs(req.body.amount), category_id: Number(req.body.category_id) || null }) })));
+  api.put('/recurring/:id', h(async (req) => F.updateRecurring(id(req), {
+    ...req.body, amount: req.body.amount == null || req.body.amount === '' ? null : await uzs(req.body.amount), category_id: Number(req.body.category_id) || null,
+  })));
+  api.post('/recurring/:id/pay', h((req) => F.payRecurring(id(req))));
   api.delete('/recurring/:id', h((req) => F.deleteRecurring(id(req))));
+
+  // ---- Kategoriyalar ----
+  api.get('/categories', h(() => F.listCategories()));
+  api.post('/categories', h((req) => F.createCategory(req.body)));
+  api.put('/categories/:id', h((req) => F.updateCategory(id(req), req.body)));
+  api.delete('/categories/:id', h((req) => F.deleteCategory(id(req))));
+
+  // ---- Oylar arxivi, hisobot ----
+  api.get('/months', h(() => F.listMonths()));
+  api.get('/months/:ym', h((req) => F.monthDetail(ym(req))));
+  api.get('/report', h((req) => F.report(req.query.period || 'month')));
+
+  // ---- Eski: loyihalar (UI'da yo'q, API saqlanadi) ----
+  api.get('/projects', h(() => F.listProjects()));
   api.post('/projects', h((req) => F.addProject({ ...req.body, price: amt(req.body.price).amount })));
   api.post('/projects/:id/pay', h((req) => {
     const a = amt(req.body.amount);
-    return F.payProject({ id: id(req), amount: a.amount, currency: a.currency, wallet_id: req.body.wallet_id || null });
+    return F.payProject({ id: id(req), amount: a.amount, currency: a.currency });
   }));
   api.delete('/projects/:id', h((req) => F.deleteProject(id(req))));
 
-  // Sozlamalar
+  // ---- Sozlamalar ----
+  api.get('/settings', h(() => getSettings()));
   api.put('/settings', h(async (req) => {
-    for (const k of SETTING_KEYS) {
-      if (req.body[k] === undefined) continue;
-      let v = String(req.body[k]).trim();
-      if (k !== 'goal_name') v = String(Number(v.replace(/[\s,]/g, '')) || 0);
-      if (k === 'xazna_percent') v = String(Math.min(90, Math.max(0, Number(v))));
-      if (k === 'salary_day') v = String(Math.min(31, Math.max(1, Number(v) || 1)));
-      await setSetting(k, v);
+    const b = req.body;
+    if (b.salary_day !== undefined) {
+      const d = Number(b.salary_day);
+      if (!Number.isInteger(d) || d < 1 || d > 28) throw new Error("Oylik kuni 1 dan 28 gacha bo'lishi kerak");
+      await setSetting('salary_day', String(d));
+    }
+    if (b.evening_hour !== undefined) {
+      const hr = Number(String(b.evening_hour).slice(0, 2));
+      if (!Number.isInteger(hr) || hr < 20 || hr > 23) throw new Error("Kechki eslatma 20:00 dan 23:00 gacha bo'lishi kerak");
+      await setSetting('evening_hour', String(hr));
     }
     return getSettings();
   }));
@@ -209,6 +256,7 @@ export function createServer() {
   api.post('/export', h(async () => { await sendExport(); return { ok: true }; }));
 
   app.use('/api', api);
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Topilmadi' }));
   app.get('*', (req, res) => res.sendFile(path.join(root, 'public', 'index.html')));
   return app;
 }

@@ -4,11 +4,12 @@ import 'dotenv/config';
 import { createClient } from '@libsql/client';
 
 if (!process.env.TURSO_DATABASE_URL) { console.error('❌ .env da TURSO_DATABASE_URL yo\'q'); process.exit(1); }
+process.env.USE_TURSO = '1'; // db.js lokal rejimda Turso'ga ulanmaydi — bu skript ataylab ulanadi
 const { client: dst, ready } = await import('../src/db.js'); // Turso client + schema/seed
 const srcPath = process.env.DB_PATH || './data/hisobchi.db';
 const src = createClient({ url: 'file:' + srcPath });
 
-const TABLES = ['settings', 'wallets', 'categories', 'debts', 'projects', 'recurring', 'budgets', 'transactions'];
+const TABLES = ['settings', 'wallets', 'categories', 'debts', 'projects', 'recurring', 'transactions', 'salaries', 'goals', 'goal_moves', 'month_closings'];
 const q = (n) => `"${n}"`;
 
 await ready();

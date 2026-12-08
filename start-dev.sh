@@ -14,7 +14,11 @@ command -v cloudflared >/dev/null || { echo "cloudflared topilmadi (brew install
 # a) Tunnel fonda
 cloudflared tunnel --no-autoupdate --url "http://localhost:$PORT" >"$LOG" 2>&1 &
 CF_PID=$!
-cleanup() { echo "Cloudflared to'xtatilmoqda..."; kill "$CF_PID" 2>/dev/null || true; }
+cleanup() {
+  echo "Cloudflared to'xtatilmoqda..."; kill "$CF_PID" 2>/dev/null || true
+  # Polling production webhook'ni o'chiradi — qayta o'rnatamiz (.env dagi PROD_URL)
+  echo "Production webhook qayta o'rnatilmoqda..."; node scripts/set-webhook.js || true
+}
 trap cleanup EXIT INT TERM
 
 # b) Manzilni 30 soniyagacha kutish
@@ -38,5 +42,6 @@ else
 fi
 echo ".env yangilandi (WEBAPP_URL)."
 
-# d) Ilova
+# d) Ilova: LOKAL baza (data/hisobchi.db). Production (Turso) faqat USE_TURSO=1 bo'lsa.
+[ "${USE_TURSO:-}" = "1" ] && echo "⚠️  USE_TURSO=1 — PRODUCTION bazasi ishlatiladi!"
 BOT_MODE=polling npm start

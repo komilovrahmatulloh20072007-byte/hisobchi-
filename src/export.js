@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { db } from './db.js';
-import { listDebts, walletBalances, xaznaBalance, TYPE_META, SIGN } from './finance.js';
+import { listDebts, goalInfo, goalMoves, TYPE_META, SIGN } from './finance.js';
+import { monthLabel } from './util.js';
 
 export async function exportXlsx() {
   const wb = new ExcelJS.Workbook();
@@ -19,15 +20,13 @@ export async function exportXlsx() {
     { header: 'Summa', key: 'amount', width: 14 },
     { header: 'Valyuta', key: 'cur', width: 9 },
     { header: "So'mda", key: 'uzs', width: 14 },
-    { header: 'Hamyon', key: 'wallet', width: 12 },
     { header: 'Izoh', key: 'note', width: 30 },
   ];
-  (await db.all(`SELECT t.*, c.name cat, w.name wallet FROM transactions t
-    LEFT JOIN categories c ON c.id=t.category_id LEFT JOIN wallets w ON w.id=t.wallet_id
-    ORDER BY t.created_at DESC`)).forEach((t) => ws.addRow({
+  (await db.all(`SELECT t.*, c.name cat FROM transactions t
+    LEFT JOIN categories c ON c.id=t.category_id ORDER BY t.created_at DESC`)).forEach((t) => ws.addRow({
     date: t.created_at, type: TYPE_META[t.type]?.[0] || t.type, cat: t.cat || '',
     amount: t.amount * (SIGN[t.type] || 1), cur: t.currency, uzs: t.amount_uzs * (SIGN[t.type] || 1),
-    wallet: t.wallet || '', note: t.note,
+    note: t.note,
   }));
   ws.getColumn('amount').numFmt = '#,##0.##';
   ws.getColumn('uzs').numFmt = '#,##0';
@@ -38,20 +37,30 @@ export async function exportXlsx() {
     { header: 'Kim', key: 'person', width: 18 }, { header: 'Yo\'nalish', key: 'dir', width: 14 },
     { header: 'Summa', key: 'amount', width: 14 }, { header: 'Qaytgan', key: 'paid', width: 14 },
     { header: 'Qoldi', key: 'remaining', width: 14 }, { header: 'Muddat', key: 'due', width: 12 },
-    { header: 'Holat', key: 'status', width: 10 },
+    { header: 'Holat', key: 'status', width: 10 }, { header: 'Sabab', key: 'reason', width: 26 },
   ];
   (await listDebts()).forEach((d) => wd.addRow({
     person: d.person, dir: d.direction === 'took' ? 'Men oldim' : 'Men berdim', amount: d.amount,
-    paid: d.paid, remaining: d.remaining, due: d.due_date || '', status: d.closed ? 'Yopilgan' : 'Ochiq',
+    paid: d.paid, remaining: d.remaining, due: d.due_date || '', status: d.remaining > 0 ? 'Ochiq' : 'Yopilgan', reason: d.reason || '',
   }));
   head(wd);
 
-  const wh = wb.addWorksheet('Hamyonlar');
-  wh.columns = [{ header: 'Hamyon', key: 'name', width: 16 }, { header: 'Qoldiq', key: 'b', width: 14 }, { header: 'Valyuta', key: 'c', width: 9 }, { header: "So'mda", key: 'u', width: 14 }];
-  (await walletBalances()).forEach((w) => wh.addRow({ name: w.name, b: w.balance, c: w.currency, u: w.balance_uzs }));
-  const xb = await xaznaBalance();
-  wh.addRow({ name: 'Xazna', b: xb, c: 'UZS', u: xb });
-  head(wh);
+  const wsal = wb.addWorksheet('Oyliklar');
+  wsal.columns = [{ header: 'Oy', key: 'm', width: 16 }, { header: 'Summa', key: 'a', width: 14 }, { header: 'Izoh', key: 'n', width: 30 }];
+  (await db.all('SELECT * FROM salaries ORDER BY month DESC')).forEach((x) => wsal.addRow({ m: monthLabel(x.month), a: x.amount, n: x.note || '' }));
+  wsal.getColumn('a').numFmt = '#,##0';
+  head(wsal);
+
+  const wg = wb.addWorksheet('Maqsad');
+  const g = await goalInfo();
+  wg.columns = [{ header: 'Sana', key: 'd', width: 14 }, { header: 'Amal', key: 't', width: 16 }, { header: 'Summa', key: 'a', width: 14 }, { header: 'Izoh', key: 'n', width: 30 }];
+  if (g) {
+    (await goalMoves()).forEach((m) => wg.addRow({ d: m.date, t: m.dir === 'in' ? "Qo'shildi" : 'Olindi', a: m.dir === 'in' ? m.amount : -m.amount, n: m.note || '' }));
+    wg.addRow({});
+    wg.addRow({ d: `${g.icon} ${g.name}`, t: 'Jami', a: g.balance, n: g.target ? `Maqsad: ${g.target} (${g.pct}%)` : '' });
+  }
+  wg.getColumn('a').numFmt = '#,##0';
+  head(wg);
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

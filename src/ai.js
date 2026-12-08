@@ -8,7 +8,7 @@ const TIMEOUT = 20000;
 const key = () => (process.env.GROQ_API_KEY || '').trim();
 export const aiEnabled = () => !!key();
 
-const STT_PROMPT = "so'm, ming, million, dollar, qarz, oldim, berdim, qaytardim, xazna, oylik, taksi, ovqat";
+const STT_PROMPT = "so'm, ming, million, dollar, qarz, oldim, berdim, qaytardim, maqsad, oylik, oxirgisini, taksi, ovqat";
 const PREFERRED = [
   'llama-3.3-70b-versatile',
   'llama-3.1-70b-versatile',
@@ -94,15 +94,17 @@ async function systemPrompt() {
 Bugun: ${dayStr(now)} (${WEEKDAYS[now.getDay()]}).
 
 JSON sxemasi:
-{"kind":"tx"|"debt"|"xazna"|"unknown","type":"expense"|"income"|null,"amount":number,"currency":"UZS"|"USD","category":string|null,"note":string,"action":"take"|"give"|"repay"|"return"|null,"person":string|null,"due":"YYYY-MM-DD"|null,"dir":"in"|"out"|null}
+{"kind":"tx"|"debt"|"goal"|"salary"|"edit_last"|"unknown","type":"expense"|"income"|null,"amount":number,"currency":"UZS"|"USD","category":string|null,"note":string,"action":"take"|"give"|"repay"|"return"|null,"person":string|null,"reason":string|null,"due":"YYYY-MM-DD"|null,"dir":"in"|"out"|null}
 
 Chiqim kategoriyalari: ${names('expense')}
 Kirim kategoriyalari: ${names('income')}
 
 Qoidalar:
-- kind="tx": oddiy chiqim yoki kirim. type="expense" (ketdi, to'ladim, sarfladim, xarid, berdim do'konga...) yoki "income" (tushdi, keldi, oylik oldim, ishlab topdim). category — yuqoridagi ro'yxatdan AYNAN bitta nom (type ga mos), mos kelmasa null.
-- kind="debt": qarz. action: "take" = men kimdandir qarz oldim; "give" = men kimgadir qarz berdim; "repay" = men o'z qarzimni qaytardim; "return" = kimdir menga qarzini qaytardi ("Sardor qaytardi", "qaytib keldi"). person — ism bosh kelishikda, qo'shimchalarsiz ("Azizdan" → "Aziz", "Sardorga" → "Sardor"). type=null, category=null.
-- kind="xazna": jamg'arma/xazna. dir="in" xaznaga qo'yish, "out" xaznadan olish. type=null, category=null.
+- kind="tx": oddiy chiqim yoki kirim. type="expense" (ketdi, to'ladim, sarfladim, xarid, berdim do'konga...) yoki "income" (tushdi, keldi, ishlab topdim, freelance, sovg'a). category — yuqoridagi ro'yxatdan AYNAN bitta nom (type ga mos), mos kelmasa null.
+- kind="debt": qarz. action: "take" = men kimdandir qarz oldim; "give" = men kimgadir qarz berdim; "repay" = men o'z qarzimni qaytardim; "return" = kimdir menga qarzini qaytardi ("Sardor qaytardi", "qaytib keldi"). person — ism bosh kelishikda, qo'shimchalarsiz ("Azizdan" → "Aziz", "Sardorga" → "Sardor"). type=null, category=null. reason — qarz sababi qisqa ("yo'l kira uchun" → "Yo'l kira"), aytilmasa null.
+- kind="salary": ish haqi/oylik/maosh tushdi ("oylik tushdi uch yarim million", "maosh oldim"). amount — oylik summasi, note — izoh (masalan "jarima bor"). type=null, category=null.
+- kind="goal": jamg'arma/maqsad/xazna. dir="in" maqsadga (jamg'armaga, xaznaga) pul qo'yish, "out" maqsaddan olish. type=null, category=null.
+- kind="edit_last": oxirgi yozuvni o'zgartirish ("oxirgisini o'ttiz ming qil", "oxirgisini ovqat qil", "oxirgi yozuv xato, 30000 edi"). amount — yangi summa (o'zgarmasa 0), category — yangi kategoriya nomi (o'zgarmasa null).
 - Tushunarsiz yoki summa yo'q bo'lsa kind="unknown", amount=0.
 - amount — oddiy son. So'z bilan aytilgan sonlarni hisobla: bir 1, ikki 2, uch 3, to'rt 4, besh 5, olti 6, yetti 7, sakkiz 8, to'qqiz 9, o'n 10, yigirma 20, o'ttiz 30, qirq 40, ellik 50, oltmish 60, yetmish 70, sakson 80, to'qson 90, yuz 100, ming 1000, million 1000000, yarim 0.5. Misollar: "yigirma besh ming" → 25000; "bir yarim million" → 1500000; "uch yarim million" → 3500000; "besh yuz ming" → 500000; "yuz ming" → 100000; "25k" → 25000; "1.2 mln" → 1200000; ruscha "двадцать тысяч" → 20000, "полтора миллиона" → 1500000.
 - currency: dollar, $, usd, доллар bo'lsa "USD" va amount dollarda (masalan "uch yuz dollar" → 300, "USD"). Aks holda "UZS".
@@ -111,13 +113,13 @@ Qoidalar:
 - Ishlatilmagan maydonlar null bo'lsin.`;
 }
 
-const KINDS = ['tx', 'debt', 'xazna', 'unknown'];
+const KINDS = ['tx', 'debt', 'goal', 'salary', 'edit_last', 'unknown'];
 const ACTIONS = ['take', 'give', 'repay', 'return'];
 const normName = (s) => String(s || '').toLowerCase().replace(/[ʻ’'`‘]/g, '').trim();
 
 export async function normalize(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
-  let kind = KINDS.includes(r.kind) ? r.kind : 'unknown';
+  let kind = r.kind === 'xazna' ? 'goal' : KINDS.includes(r.kind) ? r.kind : 'unknown';
   let amount = Number(String(r.amount ?? '').replace(/[\s,]/g, ''));
   if (!Number.isFinite(amount) || amount < 0) amount = 0;
   const currency = String(r.currency).toUpperCase() === 'USD' ? 'USD' : 'UZS';
@@ -125,7 +127,7 @@ export async function normalize(raw) {
   const note = typeof r.note === 'string' ? r.note.trim().slice(0, 120) : '';
   const out = {
     kind, type: null, amount, currency, category: null, category_id: null, note,
-    action: null, person: null, due: null, dir: null,
+    action: null, person: null, reason: null, due: null, dir: null,
   };
   if (kind === 'tx') {
     out.type = r.type === 'income' ? 'income' : r.type === 'expense' ? 'expense' : null;
@@ -138,9 +140,16 @@ export async function normalize(raw) {
     out.action = ACTIONS.includes(r.action) ? r.action : null;
     out.person = typeof r.person === 'string' && r.person.trim() ? r.person.trim().slice(0, 60) : null;
     out.due = /^\d{4}-\d{2}-\d{2}$/.test(r.due || '') ? r.due : null;
+    out.reason = typeof r.reason === 'string' && r.reason.trim() ? r.reason.trim().slice(0, 120) : null;
     if (!out.action) out.kind = 'unknown';
-  } else if (kind === 'xazna') {
+  } else if (kind === 'goal') {
     out.dir = r.dir === 'out' ? 'out' : 'in';
+  } else if (kind === 'edit_last') {
+    const cats = await listCategories();
+    const c = r.category ? cats.find((x) => normName(x.name) === normName(r.category)) : null;
+    if (c) { out.category = c.name; out.category_id = c.id; }
+    if (!(amount > 0) && !c) out.kind = 'unknown';
+    return out;
   }
   if (out.kind !== 'unknown' && !(amount > 0)) out.kind = 'unknown';
   return out;
@@ -168,10 +177,12 @@ export async function understand(text) {
   return normalize(raw);
 }
 
-// Ilova / bot uchun: tx natijasini parse() formatiga o'tkazish
+// Ilova / bot uchun: AI natijasini parse() formatiga o'tkazish
 export function toParsed(u) {
   if (u.kind === 'tx') return { kind: 'tx', type: u.type, amount: u.amount, currency: u.currency, note: u.note };
-  if (u.kind === 'debt') return { kind: 'debt', action: u.action, person: u.person, amount: u.amount, currency: u.currency, due: u.due };
-  if (u.kind === 'xazna') return { kind: 'xazna', dir: u.dir, amount: u.amount, currency: u.currency, note: u.note };
+  if (u.kind === 'debt') return { kind: 'debt', action: u.action, person: u.person, reason: u.reason || '', amount: u.amount, currency: u.currency, due: u.due };
+  if (u.kind === 'goal') return { kind: 'goal', dir: u.dir, amount: u.amount, currency: u.currency, note: u.note };
+  if (u.kind === 'salary') return { kind: 'salary', amount: u.amount, currency: u.currency, note: u.note };
+  if (u.kind === 'edit_last') return { kind: 'edit', amount: u.amount > 0 ? u.amount : null, currency: u.currency, category_id: u.category_id, category: u.category };
   return null;
 }

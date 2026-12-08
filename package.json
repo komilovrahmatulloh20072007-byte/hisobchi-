@@ -9,7 +9,9 @@
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "migrate:turso": "node scripts/migrate-to-turso.js",
-    "set-webhook": "node scripts/set-webhook.js"
+    "set-webhook": "node scripts/set-webhook.js",
+    "test": "node --test test/*.test.js",
+    "test:migration": "node scripts/test-migration.js"
   },
   "engines": {
     "node": ">=20"

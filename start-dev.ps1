@@ -64,15 +64,20 @@ try {
     [IO.File]::WriteAllText($envPath, (($lines -join $nl) + $nl), $utf8)
     Write-Host ".env yangilandi (WEBAPP_URL)."
 
-    # d) Ilovani ishga tushirish (lokal: polling). Diqqat: polling production webhook'ni o'chiradi —
-    #    lokal ishdan keyin qayta yoqing: node scripts/set-webhook.js https://<loyiha>.vercel.app
+    # d) Ilovani ishga tushirish (lokal: polling, LOKAL baza data/hisobchi.db).
+    #    Production (Turso) bazasiga faqat USE_TURSO=1 bo'lsa yoziladi — standart holatda yo'q.
+    #    Polling production webhook'ni o'chiradi — chiqishda avtomatik qayta yoqiladi (e).
     $env:BOT_MODE = 'polling'
+    if ($env:USE_TURSO -eq '1') { Write-Host "⚠️  USE_TURSO=1 — PRODUCTION bazasi ishlatiladi!" -ForegroundColor Yellow }
     npm start
 }
 finally {
-    # e) To'xtatilganda cloudflared'ni ham o'chirish
+    # e) To'xtatilganda cloudflared'ni o'chirish
     if ($cfProc -and -not $cfProc.HasExited) {
         Write-Host "Cloudflared to'xtatilmoqda..."
         Stop-Process -Id $cfProc.Id -Force -ErrorAction SilentlyContinue
     }
+    # f) Production webhook'ni qayta o'rnatish (.env dagi PROD_URL)
+    Write-Host "Production webhook qayta o'rnatilmoqda..."
+    node scripts/set-webhook.js
 }

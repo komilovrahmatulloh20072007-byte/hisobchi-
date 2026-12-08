@@ -4,9 +4,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import { runMigrations } from './migrations.js';
 
 const remoteUrl = (process.env.TURSO_DATABASE_URL || '').trim();
-export const isRemote = !!remoteUrl;
+// Turso faqat Vercel'da yoki USE_TURSO=1 bo'lsa. Lokal ishga tushirish production bazaga yozmasin.
+export const isRemote = !!remoteUrl && (!!process.env.VERCEL || process.env.USE_TURSO === '1');
 if (!isRemote) fs.mkdirSync(path.dirname(path.resolve(config.dbPath)), { recursive: true });
 
 export const client = createClient(isRemote
@@ -94,10 +96,6 @@ CREATE TABLE IF NOT EXISTS debts (
   created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS budgets (
-  category_id INTEGER PRIMARY KEY REFERENCES categories(id) ON DELETE CASCADE,
-  monthly_limit INTEGER NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS recurring (
   id INTEGER PRIMARY KEY,
@@ -155,12 +153,8 @@ const SEED_CATEGORIES = [
 ];
 
 const DEFAULT_SETTINGS = {
-  expected_income: '0',   // kutilayotgan oylik kirim (so'm)
-  xazna_percent: '20',    // kirimdan necha % xaznaga
-  xazna_start: '0',       // xaznada boshida bor pul
-  goal_name: '',
-  goal_amount: '0',
-  salary_day: '10',
+  salary_day: '10',       // oylik kuni (bot shu kuni "Oylik qancha tushdi?" deb so'raydi)
+  evening_hour: '21',     // kechki eslatma soati (20-23)
   usd_rate: '12800',
   usd_rate_date: '',
 };
@@ -179,6 +173,8 @@ async function init() {
   }
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) stmts.push({ sql: 'INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)', args: [k, v] });
   await client.batch(stmts, 'write');
+  const applied = await runMigrations(db);
+  if (applied.length) console.log('🗄  Migratsiya bajarildi:', applied.join(', '));
 }
 let readyP = null;
 export function ready() {
@@ -190,4 +186,4 @@ export const getSetting = async (key) => (await db.get('SELECT value FROM settin
 export const setSetting = (key, value) =>
   db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, String(value));
 export const getSettings = async () => Object.fromEntries((await db.all('SELECT key, value FROM settings')).map((r) => [r.key, r.value]));
-export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS).filter((k) => !k.startsWith('usd_'));
+export const SETTING_KEYS = ['salary_day', 'evening_hour'];
